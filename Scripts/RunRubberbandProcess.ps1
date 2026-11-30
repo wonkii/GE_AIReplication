@@ -49,6 +49,9 @@ param(
     [switch]$Hidden,                 # 창 숨김 (렌더링이 멈추지 않는지 먼저 확인할 것)
     [switch]$DryRun
 )
+# powershell -File 로 부르면 '2,3t:g7.6' 이 문자열 하나로 들어온다: 쉼표로 다시 나눈다
+$Conditions = @($Conditions | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$Modes = @($Modes | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
