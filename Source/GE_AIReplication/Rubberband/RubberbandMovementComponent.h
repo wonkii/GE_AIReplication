@@ -21,6 +21,12 @@ class GE_AIREPLICATION_API URubberbandMovementComponent : public UCharacterMovem
 public:
 	virtual void SmoothCorrection(const FVector& OldLocation, const FQuat& OldRotation, const FVector& NewLocation, const FQuat& NewRotation) override;
 	virtual void SmoothClientPosition(float DeltaSeconds) override;
+	virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+	/** Ghost = where the engine's default Exponential smoothing (GhostSmoothTime) would draw the mesh, from the SAME
+	 *  corrections this component received. Recorded and drawn next to the real mesh for a same-input comparison. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Rubberband|Ghost", meta=(ClampMin="0.01")) float GhostSmoothTime = 0.06f;
+	bool GetGhostLocation(FVector& OutLocation) const;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Rubberband|Adaptive") bool bAdaptiveSmoothing = false;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Rubberband|Adaptive") bool bAdaptiveTime = true;
@@ -66,6 +72,8 @@ private:
 	float Jitter = 0.f;
 	float LastGap = 0.f;
 	bool bRateLimitedLastFrame = false;
+	FVector GhostOffset = FVector::ZeroVector;
+	bool bGhostValid = false;
 	void UpdateJitter();
 
 	struct FBufferedState { double ServerTime = 0.0; FVector Location = FVector::ZeroVector; };

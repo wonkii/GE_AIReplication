@@ -3,6 +3,8 @@
 #include "RubberbandInputScriptComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformMisc.h"
+#include "Camera/CameraActor.h"
+#include "DrawDebugHelpers.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
@@ -44,6 +46,12 @@ namespace
 	TAutoConsoleVariable<float> CVarRbBufGain(TEXT("rb.Buf.Gain"), -1.f, TEXT("Buffer (mode 4): adaptive delay per second of jitter (<0 keeps)."));
 	TAutoConsoleVariable<float> CVarRbBufBase(TEXT("rb.Buf.Base"), -1.f, TEXT("Buffer (mode 4): adaptive base delay, s (<0 keeps)."));
 	TAutoConsoleVariable<int32> CVarRbAutoScript(TEXT("rb.AutoScript"), 0, TEXT("Moving client: >0 starts the input script with this many loops once recording runs with 2+ players."));
+	TAutoConsoleVariable<float> CVarRbMoveSpeed(TEXT("rb.MoveSpeed"), -1.f, TEXT("MaxWalkSpeed for every character in this process, cm/s (<=0 restores the original)."));
+	TAutoConsoleVariable<float> CVarRbHitchMs(TEXT("rb.Hitch.Ms"), 0.f, TEXT("Viewer client: CPU spike length, ms (0 = off)."));
+	TAutoConsoleVariable<float> CVarRbHitchProb(TEXT("rb.Hitch.Prob"), 0.f, TEXT("Viewer client: chance per frame of a CPU spike (0..1)."));
+	TAutoConsoleVariable<int32> CVarRbGhostDraw(TEXT("rb.Ghost.Draw"), 0, TEXT("Viewer: draw the hitbox capsule (green) and the default-Exp ghost (red)."));
+	TAutoConsoleVariable<int32> CVarRbViewCam(TEXT("rb.ViewCam"), 0, TEXT("Viewer: smooth follow camera on the moving remote player."));
+	TAutoConsoleVariable<int32> CVarRbViewLabel(TEXT("rb.ViewLabel"), 0, TEXT("Viewer: on-screen smoothing variant, condition and jitter."));
 	TAutoConsoleVariable<int32> CVarRbAutoQuit(TEXT("rb.AutoQuit"), 0, TEXT("1 = exit when the auto script is done (moving client) or when a peer leaves (server, viewer)."));
 	bool GRbWasNetworked = false; // this process has been in a networked world (a standalone world after it = disconnected)
 	TAutoConsoleVariable<float> CVarRbSmoothTime(TEXT("rb.Smooth.LocationTime"), -1.f, TEXT("Simulated proxy NetworkSimulatedSmoothLocationTime on clients; <= 0 keeps the asset value."));
@@ -155,6 +163,7 @@ void URubberbandRecordingSubsystem::Tick(float DeltaTime)
 	if (!GetWorld()) { return; }
 	ApplySmoothingOverrides();
 	TickAutomation();
+	TickPresentation(DeltaTime);
 	if (bQuitRequested) { return; }
 
 	const bool bWanted = CVarRbRecord.GetValueOnGameThread() != 0;
@@ -170,6 +179,90 @@ void URubberbandRecordingSubsystem::Tick(float DeltaTime)
 	const double Now = FPlatformTime::Seconds();
 	if (Now - FlushTime >= 1.0) { Files.Flush(); FlushTime = Now; }
 	if (!Files.IsHealthy()) { StopRecording(TEXT("WriteFailed")); }
+}
+
+ACharacter* URubberbandRecordingSubsystem::FindWatchedProxy()
+{
+	if (ACharacter* Cached = WatchedProxy.Get()) { return Cached; }
+	for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
+	{
+		// The remote player that moves (the scripted Client B); the idle one never qualifies.
+		if (It->GetLocalRole() == ROLE_SimulatedProxy && It->GetVelocity().Size2D() > 50.f) { WatchedProxy = *It; return *It; }
+	}
+	return nullptr;
+}
+
+void URubberbandRecordingSubsystem::TickPresentation(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (!World) { return; }
+	const float MoveSpeed = CVarRbMoveSpeed.GetValueOnGameThread();
+	for (TActorIterator<ACharacter> It(World); It; ++It)
+	{
+		UCharacterMovementComponent* Movement = It->GetCharacterMovement();
+		if (!Movement) { continue; }
+		if (MoveSpeed > 0.f)
+		{
+			if (!OriginalSpeeds.Contains(Movement)) { OriginalSpeeds.Add(Movement, Movement->MaxWalkSpeed); }
+			Movement->MaxWalkSpeed = MoveSpeed;
+		}
+		else if (const float* Original = OriginalSpeeds.Find(Movement))
+		{
+			Movement->MaxWalkSpeed = *Original;
+			OriginalSpeeds.Remove(Movement);
+		}
+	}
+	if (IsServer()) { return; }
+	ACharacter* Watched = FindWatchedProxy();
+	if (!Watched) { return; }
+
+	const float HitchMs = CVarRbHitchMs.GetValueOnGameThread();
+	if (HitchMs > 0.f && FMath::FRand() < CVarRbHitchProb.GetValueOnGameThread())
+	{
+		const double End = FPlatformTime::Seconds() + HitchMs / 1000.0;
+		while (FPlatformTime::Seconds() < End) { FPlatformProcess::YieldThread(); }
+	}
+
+	const URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(Watched->GetCharacterMovement());
+#if ENABLE_DRAW_DEBUG
+	if (CVarRbGhostDraw.GetValueOnGameThread() != 0 && Rubber)
+	{
+		const UCapsuleComponent* Capsule = Watched->GetCapsuleComponent();
+		const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight(), Radius = Capsule->GetScaledCapsuleRadius();
+		DrawDebugCapsule(World, Watched->GetActorLocation(), HalfHeight, Radius, FQuat::Identity, FColor::Green, false, -1.f, 0, 1.f);
+		FVector Ghost;
+		if (Rubber->GetGhostLocation(Ghost)) { DrawDebugCapsule(World, Ghost, HalfHeight, Radius, FQuat::Identity, FColor::Red, false, -1.f, 0, 2.f); }
+	}
+#endif
+	if (CVarRbViewLabel.GetValueOnGameThread() != 0 && GEngine && Rubber)
+	{
+		const uint64 Key = 0x5242000000ull + (static_cast<uint64>(reinterpret_cast<UPTRINT>(World)) & 0xFFFFFF);
+		GEngine->AddOnScreenDebugMessage(Key, 0.2f, FColor::White, FString::Printf(
+			TEXT("[%s] %s | %s | jitter %.0f ms | smoothing %.2f s%s"), *ClientId(), *RbVariant(*Rubber),
+			*CVarRbCondition.GetValueOnGameThread(), Rubber->GetJitter() * 1000.f, RbEffectiveSmoothTime(*Rubber),
+			CVarRbGhostDraw.GetValueOnGameThread() != 0 ? TEXT("   (green = hitbox, red = default Exp 0.06 s)") : TEXT("")));
+	}
+	if (CVarRbViewCam.GetValueOnGameThread() != 0)
+	{
+		APlayerController* Controller = World->GetFirstPlayerController();
+		if (!Controller) { return; }
+		const FVector Target = Watched->GetActorLocation();
+		if (!ViewCamera.IsValid())
+		{
+			FActorSpawnParameters Params;
+			Params.ObjectFlags |= RF_Transient;
+			ViewCamera = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), Target, FRotator::ZeroRotator, Params);
+			CamFocus = Target;
+		}
+		if (ACameraActor* Camera = ViewCamera.Get())
+		{
+			// Follow a 0.5 s low-pass of the capsule, so the camera itself never pops and the mesh's motion shows.
+			CamFocus += (Target - CamFocus) * (1.f - FMath::Exp(-DeltaTime / 0.5f));
+			const FVector Eye = CamFocus + FVector(-650.f, -350.f, 420.f);
+			Camera->SetActorLocationAndRotation(Eye, (CamFocus - Eye).Rotation());
+			if (Controller->GetViewTarget() != Camera) { Controller->SetViewTarget(Camera); }
+		}
+	}
 }
 
 void URubberbandRecordingSubsystem::TickAutomation()
@@ -360,12 +453,14 @@ void URubberbandRecordingSubsystem::SampleCharacters(float DeltaTime)
 		}
 		const FCorrectionState* State = Corrections.Find(PlayerId);
 		const URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(Movement);
+		FVector Ghost;
 		Files.Add(RoleTag + TEXT("_samples.csv"),
-			RbSampleHeader + TEXT(",CapsuleX,CapsuleY,CapsuleZ,VisualX,VisualY,VisualZ,VelX,VelY,VelZ,SmoothingMode,SmoothLocationTime,CorrectionCount,LastCorrectionDist,Variant,Jitter,RateLimited"),
+			RbSampleHeader + TEXT(",CapsuleX,CapsuleY,CapsuleZ,VisualX,VisualY,VisualZ,VelX,VelY,VelZ,SmoothingMode,SmoothLocationTime,CorrectionCount,LastCorrectionDist,Variant,Jitter,RateLimited,GhostX,GhostY,GhostZ"),
 			Common + TEXT(",") + RbVec(Character.GetActorLocation()) + TEXT(",") + RbVec(RbVisualLocation(Character)) + TEXT(",") + RbVec(Movement->Velocity)
 			+ FString::Printf(TEXT(",%d,%.4f,%d,%.4f,%s,%.5f,%d"), static_cast<int32>(Movement->NetworkSmoothingMode), RbEffectiveSmoothTime(*Movement),
 				State ? State->Count : 0, State ? State->LastDistance : 0.f, *RbVariant(*Movement),
-				Rubber ? Rubber->GetJitter() : -1.f, Rubber && Rubber->WasRateLimited() ? 1 : 0));
+				Rubber ? Rubber->GetJitter() : -1.f, Rubber && Rubber->WasRateLimited() ? 1 : 0)
+			+ (Rubber && Rubber->GetGhostLocation(Ghost) ? TEXT(",") + RbVec(Ghost) : FString(TEXT(",,,"))));
 	}
 }
 

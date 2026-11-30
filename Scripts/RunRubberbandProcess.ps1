@@ -17,6 +17,13 @@
     .\Scripts\RunRubberbandProcess.ps1 -Conditions N0,J100-300 -Modes 2,3t,3t:g12,4a -Repeats 2
 .EXAMPLE
     python Scripts/Analysis/rubberband_metrics.py Saved/Experiments/Rubberband --batch S1127-1800
+.EXAMPLE
+    # 녹화용: 보는 클라 두 개(왼쪽 기본 Exp, 오른쪽 Ada-T)를 크게 띄우고 추적 카메라·고스트·라벨을 켠다. OBS로 화면 녹화
+    .\Scripts\RunRubberbandProcess.ps1 -Video -Conditions J100-300 -Modes 2 -SecondMode 3t:g7.6 -Repeats 1 -Loops 5
+.EXAMPLE
+    # 추가 조건: 달리기 속도, CPU 끊김(보는 클라에 30ms, 프레임의 1%)
+    .\Scripts\RunRubberbandProcess.ps1 -MoveSpeed 800 -Modes 2,3t:g7.6
+    .\Scripts\RunRubberbandProcess.ps1 -HitchMs 30 -HitchProb 0.01 -Modes 2,3t:g7.6
 #>
 [CmdletBinding()]
 param(
@@ -34,6 +41,11 @@ param(
     [int]$StartupTimeoutSec = 180,
     [int]$ExitTimeoutSec = 30,
     [int]$ClientMaxFps = 0,          # 0 = 제한 없음 (PIE 측정과 같게)
+    [double]$MoveSpeed = -1,          # >0: 모든 프로세스의 MaxWalkSpeed (cm/s). 분석은 --vmax 같은 값
+    [double]$HitchMs = 0,             # >0: 보는 클라의 CPU 끊김 길이 (ms)
+    [double]$HitchProb = 0,           # 프레임마다 끊김 확률 (0~1)
+    [switch]$Video,                   # 녹화용: 큰 창, 추적 카메라, 고스트(빨강=기본 Exp), 라벨
+    [string]$SecondMode = '',         # 녹화용: 같은 조건의 두 번째 보는 클라(A2)의 방식
     [switch]$Hidden,                 # 창 숨김 (렌더링이 멈추지 않는지 먼저 확인할 것)
     [switch]$DryRun
 )
@@ -128,6 +140,7 @@ $ExpRoot = Join-Path (Split-Path $Project -Parent) 'Saved\Experiments\Rubberband
 $LogDir = Join-Path $ExpRoot "_logs\$BatchId"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 foreach ($m in $Modes) { [void](Get-ModeCommands $m) }
+if ($SecondMode) { [void](Get-ModeCommands $SecondMode) }
 foreach ($c in $Conditions) { [void](Get-Emulation $c) }
 
 $total = $Repeats * $Conditions.Count * $Modes.Count
@@ -144,6 +157,11 @@ for ($r = 1; $r -le $Repeats; $r++) {
             Write-Host "[$n/$total] $runId / $cond"
             $emu = Get-Emulation $cond
             $common = "rb.RunId $runId, rb.Condition $cond, rb.Record 1, rb.AutoQuit 1"
+            if ($MoveSpeed -gt 0) { $common += ", rb.MoveSpeed $([string]::Format($Inv, '{0}', $MoveSpeed))" }
+            $viewer = ''
+            if ($HitchMs -gt 0) { $viewer += ", rb.Hitch.Ms $([string]::Format($Inv, '{0}', $HitchMs)), rb.Hitch.Prob $([string]::Format($Inv, '{0}', $HitchProb))" }
+            if ($Video) { $viewer += ', rb.ViewCam 1, rb.ViewLabel 1, rb.Ghost.Draw 1' }
+            $res = if ($Video) { @('-ResX=940', '-ResY=530') } else { @('-ResX=640', '-ResY=360') }
             $fps = if ($ClientMaxFps -gt 0) { ", t.MaxFPS $ClientMaxFps" } else { '' }
             $serverLog = Join-Path $LogDir "$tag-server.log"
             $aLog = Join-Path $LogDir "$tag-A.log"
@@ -155,18 +173,31 @@ for ($r = 1; $r -le $Repeats; $r++) {
                 Write-Warning '서버가 시작되지 않음. 이 판을 건너뜀'
                 [void](Wait-Exit $server 1 'server'); $summary += [pscustomobject]@{ Run = $n; RunId = $runId; Condition = $cond; Result = 'ServerFailed' }; continue
             }
-            $aCmds = (@($common) + (Get-ModeCommands $mode)) -join ', '
-            $a = Start-Unreal @($Project, "127.0.0.1:$Port", '-game', '-log', '-windowed', '-ResX=640', '-ResY=360', '-WinX=0', '-WinY=40',
+            $aCmds = ((@($common) + (Get-ModeCommands $mode)) -join ', ') + $viewer
+            $a = Start-Unreal (@($Project, "127.0.0.1:$Port", '-game', '-log', '-windowed') + $res + @('-WinX=0', '-WinY=40',
                 '-nosound', '-nosplash', '-SharpClientId=A', "-PktIncomingLagMin=$($emu.Min)", "-PktIncomingLagMax=$($emu.Max)",
-                "-PktIncomingLoss=$($emu.Loss)", "-abslog=$aLog", "-ExecCmds=$aCmds$fps") 'A'
+                "-PktIncomingLoss=$($emu.Loss)", "-abslog=$aLog", "-ExecCmds=$aCmds$fps")) 'A'
             if (-not $DryRun -and -not (Wait-Log $aLog 'Rubberband recording started' $StartupTimeoutSec $a)) {
                 Write-Warning 'A가 접속·기록을 시작하지 못함'
             }
-            $b = Start-Unreal @($Project, "127.0.0.1:$Port", '-game', '-log', '-windowed', '-ResX=640', '-ResY=360', '-WinX=660', '-WinY=40',
+            $a2 = $null
+            if ($SecondMode) {
+                # 같은 조건의 두 번째 보는 클라(다른 방식). 지터는 패킷마다 무작위라 두 창의 순간은 같지 않다: 같은 입력 비교는 고스트로
+                $a2Cmds = ((@($common) + (Get-ModeCommands $SecondMode)) -join ', ') + $viewer
+                $a2Log = Join-Path $LogDir "$tag-A2.log"
+                $a2 = Start-Unreal (@($Project, "127.0.0.1:$Port", '-game', '-log', '-windowed') + $res + @('-WinX=960', '-WinY=40',
+                    '-nosound', '-nosplash', '-SharpClientId=A2', "-PktIncomingLagMin=$($emu.Min)", "-PktIncomingLagMax=$($emu.Max)",
+                    "-PktIncomingLoss=$($emu.Loss)", "-abslog=$a2Log", "-ExecCmds=$a2Cmds$fps")) 'A2'
+                if (-not $DryRun -and -not (Wait-Log $a2Log 'Rubberband recording started' $StartupTimeoutSec $a2)) { Write-Warning 'A2가 접속·기록을 시작하지 못함' }
+            }
+            $bX = if ($Video) { 0 } else { 660 }
+            $bY = if ($Video) { 600 } else { 40 }
+            $b = Start-Unreal @($Project, "127.0.0.1:$Port", '-game', '-log', '-windowed', '-ResX=640', '-ResY=360', "-WinX=$bX", "-WinY=$bY",
                 '-nosound', '-nosplash', '-SharpClientId=B', "-abslog=$bLog", "-ExecCmds=$common, rb.AutoScript $Loops$fps") 'B'
             if ($DryRun) { continue }
             $bState = Wait-Exit $b ($StartupTimeoutSec + $runTimeout) 'B'
             $aState = Wait-Exit $a $ExitTimeoutSec 'A'
+            if ($a2) { [void](Wait-Exit $a2 $ExitTimeoutSec 'A2') }
             $sState = Wait-Exit $server $ExitTimeoutSec 'server'
             $started = (Test-Path $bLog) -and (Select-String -Path $bLog -Pattern 'rb.AutoScript: started' -Quiet)
             $dir = Join-Path $ExpRoot "$runId\$cond"

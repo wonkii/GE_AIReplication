@@ -181,6 +181,28 @@ def shift_curve(track, samples, max_shift, step):
     return curve
 
 
+def path_motion(samples, key, args):
+    """Horizontal speed of one drawn path (key = 'visual' or 'ghost') and its pop events.
+    Excess = distance moved faster than the character can (speed above --vmax), a continuous measure that does not
+    depend on the pop threshold. An event = consecutive frames above --max-speed (gaps <= 50 ms)."""
+    steps, excess, events, cur = [], 0.0, [], None
+    for a, b in zip(samples, samples[1:]):
+        pa, pb = a.get(key), b.get(key)
+        dt = b["t"] - a["t"]
+        if pa is None or pb is None or dt <= 0 or dt > 0.2:
+            continue
+        hs = math.hypot(pb[0] - pa[0], pb[1] - pa[1]) / dt
+        steps.append((b["t"], hs, dt))
+        excess += max(0.0, hs - args.vmax) * dt
+        if hs > args.max_speed:
+            if cur and b["t"] - cur["end"] <= 0.05:
+                cur["end"] = b["t"]; cur["excess"] += (hs - args.vmax) * dt; cur["peak"] = max(cur["peak"], hs)
+            else:
+                cur = {"start": b["t"] - dt, "end": b["t"], "excess": (hs - args.vmax) * dt, "peak": hs}
+                events.append(cur)
+    return steps, excess, events
+
+
 def analyse_player(samples, track, corrections, args):
     samples.sort(key=lambda s: s["t"])
     gaps = [norm(sub(s["visual"], p)) for s in samples if (p := track.at(s["t"])) is not None]
@@ -244,6 +266,31 @@ def analyse_player(samples, track, corrections, args):
         if window:
             peaks.append(max(window))
     span = samples[-1]["t"] - samples[0]["t"] if len(samples) > 1 else 0.0
+    per_min = (lambda x: r(x / span * 60, 2)) if span else (lambda x: None)
+    _, excess, events = path_motion(samples, "visual", args)
+    hgap = [math.hypot(s["visual"][0] - s["capsule"][0], s["visual"][1] - s["capsule"][1]) for s in samples]
+    ghost = {}
+    if any(s.get("ghost") is not None for s in samples):
+        gsteps, gexcess, gevents = path_motion(samples, "ghost", args)
+        gtimes = [g[0] for g in gsteps]
+        gpeaks = []
+        for c in corrections:
+            if c["dist"] < args.big_corr_cm or c["no_smooth"]:
+                continue
+            i = bisect.bisect_right(gtimes, c["t"])
+            w = []
+            while i < len(gsteps) and gsteps[i][0] - c["t"] <= args.near_corr:
+                w.append(gsteps[i][1]); i += 1
+            if w:
+                gpeaks.append(max(w))
+        ghost = {"GhostSpikePerMin": per_min(sum(1 for g in gsteps if g[1] > args.max_speed)),
+                 "GhostExcessCmPerMin": per_min(gexcess), "GhostPopEventsPerMin": per_min(len(gevents)),
+                 "GhostBigCorrPeakSpeedP95": r(pct(gpeaks, 0.95), 0),
+                 "GhostCapsuleGapMean": r(mean([math.hypot(s["ghost"][0] - s["capsule"][0], s["ghost"][1] - s["capsule"][1])
+                                                for s in samples if s.get("ghost") is not None])),
+                 # Validation: with Exp 0.06 the ghost repeats the engine's own smoothing, so this should be ~0.
+                 "GhostVsVisualMean": r(mean([math.hypot(s["ghost"][0] - s["visual"][0], s["ghost"][1] - s["visual"][1])
+                                              for s in samples if s.get("ghost") is not None]))}
     lags = stop_lags(track, samples)
     dists = [c["dist"] for c in corrections]
     variants = Counter(s["variant"] for s in samples)
@@ -269,6 +316,12 @@ def analyse_player(samples, track, corrections, args):
         "CorrDistMean": r(mean(dists)), "CorrDistP95": r(pct(dists, 0.95)), "CorrDistMax": r(max(dists) if dists else None),
         "NoSmooth": sum(1 for c in corrections if c["no_smooth"]),
         "SettleMean": r(mean(settle), 3), "SettleP95": r(pct(settle, 0.95), 3),
+        "ExcessCmPerMin": per_min(excess), "PopEventsPerMin": per_min(len(events)),
+        "PopEventMs": r(mean([(e["end"] - e["start"]) * 1000 for e in events]), 0),
+        "PopEventCm": r(mean([e["excess"] for e in events]), 2),
+        "MeshCapsuleGapMean": r(mean(hgap)), "MeshCapsuleGapP95": r(pct(hgap, 0.95)),
+        "MeshCapsuleOver10Pct": r(100.0 * sum(1 for g in hgap if g > 10.0) / len(hgap), 2) if hgap else None,
+        **ghost,
         "StopLagMs": r(statistics.median(lags) * 1000, 0) if lags else None, "Stops": len(lags),
     }, curve
 
@@ -299,7 +352,8 @@ def analyse_condition(folder: Path, args):
                 "t": t, "visual": vec(row, "Visual"), "capsule": vec(row, "Capsule"),
                 "mode": int(f(row, "SmoothingMode", -1)), "smooth_time": f(row, "SmoothLocationTime", -1.0),
                 "variant": row.get("Variant") or MODE_NAMES.get(int(f(row, "SmoothingMode", -1)), "?"),
-                "jitter": f(row, "Jitter"), "limited": row.get("RateLimited") == "1"})
+                "jitter": f(row, "Jitter"), "limited": row.get("RateLimited") == "1",
+                "ghost": vec(row, "Ghost") if row.get("GhostX") not in (None, "") else None})
         corr_by_player = defaultdict(list)
         for row in read_csv(folder / f"client_{client}_corrections.csv"):
             corr_by_player[row["PlayerId"]].append({
@@ -363,12 +417,14 @@ def main():
     ap.add_argument("roots", nargs="+", type=Path, help="RunId or Condition folders")
     ap.add_argument("--out", type=Path, help="output folder (default Saved/Tasks/<id>-rubberband-metrics)")
     ap.add_argument("--pop-cm", type=float, default=8.0)
-    ap.add_argument("--max-speed", type=float, default=750.0)
+    ap.add_argument("--vmax", type=float, default=500.0, help="character max speed (cm/s); excess = speed above it")
+    ap.add_argument("--max-speed", type=float, default=None, help="pop threshold (cm/s), default 1.5 x --vmax")
     ap.add_argument("--settle-cm", type=float, default=1.0)
     ap.add_argument("--settle-max", type=float, default=2.0)
     ap.add_argument("--max-shift", type=float, default=0.6)
     ap.add_argument("--shift-step", type=float, default=0.01)
     ap.add_argument("--batch", help="only RunIds starting with this id (rb.Batch prints it)")
+    ap.add_argument("--group", help="only rb.Plan groups with these letters (RunId _r<k><G>_), e.g. JT or S")
     ap.add_argument("--near-corr", type=float, default=0.1, help="window after a correction (s) for SpikeNearCorrPct/BigCorrPeakSpeed")
     ap.add_argument("--big-corr-cm", type=float, default=15.0, help="corrections at least this large count for BigCorrPeakSpeed")
     ap.add_argument("--min-travel", type=float, default=100.0, help="skip players that moved less than this on the server (cm)")
@@ -377,6 +433,10 @@ def main():
     folders = sorted({p.parent for root in args.roots for p in recording_path(root).rglob("server_samples.csv")})
     if args.batch:
         folders = [p for p in folders if p.parent.name.startswith(args.batch)]
+    if args.group:
+        folders = [p for p in folders if (run_info(p.parent.name)["Group"] or "") in args.group.upper()]
+    if args.max_speed is None:
+        args.max_speed = 1.5 * args.vmax
     if not folders:
         raise SystemExit("server_samples.csv not found under the given roots")
     out = args.out or Path(__file__).resolve().parents[2] / "Saved" / "Tasks" / task_id("rubberband-metrics")
@@ -393,6 +453,11 @@ def main():
     write_csv(out / "shift_curve.csv", curves)
     views = "\n\n".join(matrix(rows, k, l) for k, l in [
         ("SpikePerMin", "튐/분: 화면 속도가 최대 이동 속도의 1.5배를 넘은 프레임 (낮을수록 좋음)"),
+        ("ExcessCmPerMin", "연속 지표: 최대 이동 속도를 넘어 움직인 거리 cm/분 (문턱 없음, 낮을수록 좋음)"),
+        ("PopEventsPerMin", "튐 사건/분 (연속된 튐 프레임을 한 번으로)"), ("PopEventMs", "튐 사건 하나의 길이 ms"),
+        ("PopEventCm", "튐 사건 하나의 초과 이동 cm"),
+        ("MeshCapsuleGapMean", "비용: 메시-캡슐(판정) 거리 평균 cm"), ("MeshCapsuleOver10Pct", "비용: 메시가 판정 위치에서 10cm 넘게 떨어진 시간 %"),
+        ("GhostExcessCmPerMin", "같은 입력의 기본 Exp(고스트) 초과 이동 cm/분"),
         ("BigCorrPeakSpeedP95", "원인 확인: 15cm 이상 보정 직후 0.1s 안 화면 최대 속도 p95 cm/s (750 넘으면 튐)"),
         ("BigCorrPopPct", "원인 확인: 15cm 이상 보정 중 튐(750cm/s 초과)으로 이어진 비율 %"),
         ("SpikeNearCorrPct", "원인 확인: 튐 중 보정 직후 0.1s 안에 생긴 비율 %"),

@@ -29,6 +29,24 @@ float URubberbandMovementComponent::ComputeSmoothTime() const
 	return FMath::Clamp(T0 + JitterGain * FMath::Max(0.f, Jitter - JitterDeadZone), T0, FMath::Max(T0, MaxSmoothTime));
 }
 
+bool URubberbandMovementComponent::GetGhostLocation(FVector& OutLocation) const
+{
+	if (!bGhostValid || !UpdatedComponent) { return false; }
+	OutLocation = UpdatedComponent->GetComponentLocation() + GhostOffset;
+	return true;
+}
+
+void URubberbandMovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	if (bGhostValid && DeltaTime > 0.f)
+	{
+		// Same decay as the engine's Exponential SmoothClientPosition_Interpolate (faster when stopped).
+		const float T = Velocity.IsZero() ? 0.05f * GhostSmoothTime : GhostSmoothTime;
+		GhostOffset = DeltaTime < T ? GhostOffset * (1.f - DeltaTime / T) : FVector::ZeroVector;
+	}
+}
+
 float URubberbandMovementComponent::ComputeBufferDelay() const
 {
 	if (!bBufferAdaptive) { return BufferDelay; }
@@ -99,6 +117,13 @@ void URubberbandMovementComponent::SmoothCorrection(const FVector& OldLocation, 
 	{
 		UpdateJitter();
 		PushBufferedState(NewLocation);
+		// Ghost: the engine's Exponential offset update for the same correction (no nav-walking special case).
+		const FVector NewToOld = OldLocation - NewLocation;
+		const float Dist = NewToOld.Size();
+		if (Dist > NetworkNoSmoothUpdateDistance) { GhostOffset = FVector::ZeroVector; }
+		else if (Dist > NetworkMaxSmoothUpdateDistance) { GhostOffset += NewToOld.GetSafeNormal() * NetworkMaxSmoothUpdateDistance; }
+		else { GhostOffset += NewToOld; }
+		bGhostValid = true;
 		if (bAdaptiveSmoothing && NetworkSmoothingMode == ENetworkSmoothingMode::Exponential)
 		{
 			// M2: Exponential smoothing reads the cached time every frame; set it per correction.

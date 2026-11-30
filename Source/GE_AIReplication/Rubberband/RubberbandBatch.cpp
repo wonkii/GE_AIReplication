@@ -25,6 +25,7 @@ namespace RubberbandBatchDetail
 		FString SmoothTime; // empty = batch default
 		float AdaGain = -1.f, AdaMaxTime = -1.f; // M2 tuning, < 0 = class default
 		float BufDelay = -1.f; bool bBufAdaptive = false; // M4 (mode 4), < 0 = class default
+		float MoveSpeed = -1.f, HitchMs = 0.f, HitchProb = 0.f; // rb.Plan groups S / H
 		FString Prefix; // rb.Plan: "r1J_" (repeat + group) keeps RunIds unique
 	};
 
@@ -150,6 +151,8 @@ namespace RubberbandBatchDetail
 		SetVariable(TEXT("rb.Record"), TEXT("0"));
 		SetVariable(TEXT("rb.Ada.Gain"), FString::SanitizeFloat(GetDefault<URubberbandMovementComponent>()->JitterGain));
 		SetVariable(TEXT("rb.Ada.MaxTime"), FString::SanitizeFloat(GetDefault<URubberbandMovementComponent>()->MaxSmoothTime));
+		SetVariable(TEXT("rb.MoveSpeed"), TEXT("-1"));
+		SetVariable(TEXT("rb.Hitch.Ms"), TEXT("0"));
 		UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch %s: %s (%d/%d runs). Analyse: python Scripts/Analysis/rubberband_metrics.py Saved/Experiments/Rubberband --batch %s, then python Scripts/Analysis/rubberband_sweep_plot.py <metrics output folder>"),
 			*Batch->BatchId, *Reason, Batch->Index, Batch->Jobs.Num(), *Batch->BatchId);
 		Batch.Reset();
@@ -180,6 +183,9 @@ namespace RubberbandBatchDetail
 			SetVariable(TEXT("rb.Ada.MaxTime"), FString::SanitizeFloat(EffectiveMaxTime(Job)));
 			SetVariable(TEXT("rb.Buf.Adaptive"), Job.bBufAdaptive ? TEXT("1") : TEXT("0"));
 			SetVariable(TEXT("rb.Buf.Delay"), FString::SanitizeFloat(EffectiveBufDelay(Job)));
+			SetVariable(TEXT("rb.MoveSpeed"), FString::SanitizeFloat(Job.MoveSpeed));
+			SetVariable(TEXT("rb.Hitch.Ms"), FString::SanitizeFloat(Job.HitchMs));
+			SetVariable(TEXT("rb.Hitch.Prob"), FString::SanitizeFloat(Job.HitchProb));
 			UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch [%d/%d] %s%s %s: incoming lag %d-%d ms loss %d%% on %d viewer(s)"),
 				Batch->Index + 1, Batch->Jobs.Num(), *Job.Prefix, *Job.Condition, *VariantName(Job, Batch->SmoothTime), Job.LagMin, Job.LagMax, Job.Loss, Viewers);
 			if (Viewers == 0) { Finish(TEXT("No other client window (use Play As Client, 2 players, single process)")); return; }
@@ -284,18 +290,22 @@ namespace RubberbandBatchDetail
 	 *  T: fixed smoothing time vs Ada-T (pop vs reaction trade-off). A: Ada-T tuning (default 3t is in T).
 	 *  B: interpolation buffer (M4, the standard remedy) vs Exp and Ada-T g12 in the same session.
 	 *  K: gain derived from the pop model (k = 7.6 keeps 99 % of corrections below the pop line), with and without a 0.30 s cap. */
-	struct FPlanGroup { const TCHAR* Key; const TCHAR* Conditions; const TCHAR* Modes; };
+	struct FPlanGroup { const TCHAR* Key; const TCHAR* Conditions; const TCHAR* Modes; float MoveSpeed = -1.f; float HitchMs = 0.f; float HitchProb = 0.f; };
 	const FPlanGroup PlanGroups[] = {
 		{ TEXT("J"), TEXT("L200,J190-210,J175-225,J150-250,J125-275,J100-300,J50-350"), TEXT("2,3t") },
 		{ TEXT("T"), TEXT("N0,J50-150,J100-300"), TEXT("2,2@0.10,2@0.15,2@0.25,2@0.40,3t") },
 		{ TEXT("A"), TEXT("N0,J100-300"), TEXT("3t:m0.40,3t:g12,3t:m0.40:g12") },
 		{ TEXT("B"), TEXT("N0,J50-150,J100-300"), TEXT("2,3t:g12,4@0.05,4@0.10,4@0.15,4a") },
 		{ TEXT("K"), TEXT("N0,J150-250,J100-300,J50-350"), TEXT("3t:g7.6,3t:g7.6:m0.30") },
+		// L: heavy loss. S: running speed 800 cm/s (analyse with --group S --vmax 800). H: 30 ms CPU spikes on the viewer, 1 % of frames.
+		{ TEXT("L"), TEXT("L200-P10,L200-P20,J100-300-P10,J100-300-P20"), TEXT("2,3t:g7.6") },
+		{ TEXT("S"), TEXT("N0,J50-150,J100-300"), TEXT("2,3t:g7.6"), 800.f },
+		{ TEXT("H"), TEXT("N0,J100-300"), TEXT("2,3t:g7.6"), -1.f, 30.f, 0.01f },
 	};
 
 	FAutoConsoleCommandWithWorldAndArgs PlanCommand(TEXT("rb.Plan"),
 		TEXT("B sweep experiments as one queue, repeat-major (every group once, then again), typed in the moving client's window.\n")
-		TEXT("rb.Plan [Repeats=3] [Groups=J,T,A] [Loops=3]   (also B: buffer M4, K: model-derived gain)\n")
+		TEXT("rb.Plan [Repeats=3] [Groups=J,T,A] [Loops=3]   (also B: buffer M4, K: model-derived gain, L: loss, S: run speed, H: CPU spikes)\n")
 		TEXT("J: L200,J190-210..J50-350 x Exp,Ada-T | T: N0,J50-150,J100-300 x Exp 0.06/0.10/0.15/0.25/0.40, Ada-T | A: N0,J100-300 x Ada-T tuning"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
@@ -311,9 +321,16 @@ namespace RubberbandBatchDetail
 				{
 					const FPlanGroup* Group = nullptr;
 					for (const FPlanGroup& Candidate : PlanGroups) { if (Key.Equals(Candidate.Key, ESearchCase::IgnoreCase)) { Group = &Candidate; } }
-					if (!Group) { UE_LOG(LogRubberbandBatch, Warning, TEXT("rb.Plan: unknown group '%s' (J, T, A, B, K)"), *Key); return; }
+					if (!Group) { UE_LOG(LogRubberbandBatch, Warning, TEXT("rb.Plan: unknown group '%s' (J, T, A, B, K, L, S, H)"), *Key); return; }
 					const FString Prefix = FString::Printf(TEXT("r%d%s_"), Repeat, Group->Key);
+					const int32 First = State->Jobs.Num();
 					if (!AddJobs(*State, SplitList(Group->Conditions), SplitList(Group->Modes), Prefix)) { return; }
+					for (int32 Index = First; Index < State->Jobs.Num(); ++Index)
+					{
+						State->Jobs[Index].MoveSpeed = Group->MoveSpeed;
+						State->Jobs[Index].HitchMs = Group->HitchMs;
+						State->Jobs[Index].HitchProb = Group->HitchProb;
+					}
 				}
 			}
 			Begin(World, Script, MoveTemp(State), TEXT("P%m%d-%H%M"));
