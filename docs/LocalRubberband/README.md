@@ -1,5 +1,10 @@
 # 본인 캐릭터 러버 밴딩 연구 — 1단계 Baseline
 
+## 현재 프로젝트(SCB) 후속 단계
+- [4단계 — 수동 조작 관찰 레벨 생성 및 사용](04_ManualLab.md)
+- [5단계 — Mover Plugin 참고 완화 연구 계획](05_MoverMitigationPlan.md)
+- 아래 1단계 문서는 초기 YHJ 경로 기준의 이력이다. 현재 첨부 프로젝트는 SCB 경로이며 자동 실험은 [03_OneClick.md](03_OneClick.md)의 실제 `Scripts/LocalRubberband/RunLocalRubberband.py`를 사용한다. 신규 수동 레벨에는 4단계 절차만 적용한다.
+
 ## 범위 및 보존 원칙
 - 기존 `Lv_Rubberband`, BP, `Rubberband/`, `rb.*`, 원격 분석 스크립트 및 설정은 변경하지 않는다.
 - 새 레벨 `/Game/YHJ/LocalRubberband/Lv_LocalRubberband`를 기존 레벨의 템플릿으로 생성한다. 기존 캐릭터와 GameMode BP를 복제한 후 신규 C++ 부모 및 기본 Pawn을 지정한다.

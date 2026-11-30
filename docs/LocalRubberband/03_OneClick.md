@@ -9,10 +9,10 @@
 - 이 스크립트는 기존 PIE 설정을 사용한다. Python에서 설정 접근이 제한될 수 있으므로 위 옵션을 사전에 설정한다. 실행 시 실제 월드 구성(서버 1+클라이언트 2)을 검사하고 불일치 시 중단한다. 네트워크 에뮬레이션 설정은 읽을 수 있을 때만 검사한다.
 
 ## 실행
-UE 에디터의 일반 편집 상태에서 File > Execute Python Script로 `Scripts/RunLocalRubberband.py`를 선택하거나 Output Log의 Cmd 모드에서:
+UE 에디터의 일반 편집 상태에서 File > Execute Python Script로 `Scripts/LocalRubberband/RunLocalRubberband.py`를 선택하거나 Output Log의 Cmd 모드에서:
 
 ```
-py "C:/Unreal Projects/GE_AIReplication/Scripts/RunLocalRubberband.py"
+py "C:/Unreal Projects/GE_AIReplication/Scripts/LocalRubberband/RunLocalRubberband.py"
 ```
 
 자동으로 기존 `/Game/SCB/LocalRubberband/Lv_LocalRubberband`를 열고, Clean BP/CMC/InputScript 및 GameMode Default Pawn을 검사한다. 맵의 실제 스폰도 검사한다. 기존 에셋을 생성/복제/저장하지 않는다. 맵 전환 전에 미저장 파일이 있으면 중단한다. Slate post-tick 콜백으로 진행하므로 에디터를 막는 sleep 루프는 사용하지 않는다. 각 조건은 새 PIE 세션으로 실행하며 첫 번째 클라이언트 월드(이름 순 정렬)를 자동 선택하고 `lrb.Run`을 호출한다. 두 번째 클라이언트는 자동 입력하지 않는다. 각 조건의 새 로그 폴더 및 양측 완료 파일을 확인하고 종료 후 다음 세션을 시작한다. 맵의 PlayerStart 배정은 엔진에 맡기며 같은 초기 좌표를 강제로 보장하지 않는다. `InitialClientLocation`을 결과에 기록한다.

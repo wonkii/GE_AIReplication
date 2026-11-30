@@ -13,7 +13,7 @@ from test_local_rubberband_events import fixture
 from local_rubberband_events import analyze, write
 from local_rubberband_metrics import keyvalues
 
-script = Path(__file__).resolve().parents[1]/'RunLocalRubberband.py'
+script = Path(__file__).resolve().parents[1]/'LocalRubberband'/'RunLocalRubberband.py'
 spec = importlib.util.spec_from_file_location('lrb_automation_test', script)
 a = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, {'unreal': types.SimpleNamespace(log=lambda x:None, log_error=lambda x:None, unregister_slate_post_tick_callback=lambda x:None)}):
