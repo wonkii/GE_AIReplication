@@ -1,0 +1,194 @@
+#include "LocalRubberbandMoverPawn.h"
+#include "LocalRubberbandCharacter.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Controller.h"
+#include "Camera/CameraComponent.h"
+#include "DefaultMovementSet/CharacterMoverComponent.h"
+#include "DefaultMovementSet/Modes/WalkingMode.h"
+#include "DefaultMovementSet/Modes/FallingMode.h"
+#include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
+#include "Backends/MoverNetworkPredictionLiaison.h"
+#include "MoverDataModelTypes.h"
+#include "EnhancedInputComponent.h"
+#include "InputAction.h"
+#include "InputActionValue.h"
+#include "Animation/BlendSpace.h"
+#include "Animation/AnimSingleNodeInstance.h"
+#include "UObject/UnrealType.h"
+#include "UObject/StructOnScope.h"
+
+namespace
+{
+    // Avoid linking non-exported native Mover methods (MinimalAPI).
+    bool CallComponentSetter(UObject* Obj, const TCHAR* Name, USceneComponent* Component)
+    {
+        UFunction* Fn=Obj->FindFunction(FName(Name));
+        if (!Fn) return false;
+        FStructOnScope Params(Fn);
+        for (TFieldIterator<FObjectPropertyBase> It(Fn); It; ++It)
+            if (It->HasAnyPropertyFlags(CPF_Parm) && !It->HasAnyPropertyFlags(CPF_ReturnParm) && Component->IsA(It->PropertyClass))
+            {
+                It->SetObjectPropertyValue_InContainer(Params.GetStructMemory(),Component);
+                Obj->ProcessEvent(Fn,Params.GetStructMemory());
+                return true;
+            }
+        return false;
+    }
+    UInputAction* ReadAction(const UObject* Ref, const TCHAR* Name)
+    {
+        auto* P=FindFProperty<FObjectPropertyBase>(Ref->GetClass(),FName(Name));
+        return P ? Cast<UInputAction>(P->GetObjectPropertyValue_InContainer(Ref)) : nullptr;
+    }
+    UCommonLegacyMovementSettings* FindLegacySettings(UMoverComponent* M)
+    {
+        auto* Array=FindFProperty<FArrayProperty>(M->GetClass(),TEXT("SharedSettings"));
+        auto* Inner=Array ? CastField<FObjectPropertyBase>(Array->Inner) : nullptr;
+        if (!Inner) return nullptr;
+        FScriptArrayHelper Helper(Array,Array->ContainerPtrToValuePtr<void>(M));
+        for (int32 I=0; I<Helper.Num(); ++I)
+            if (auto* S=Cast<UCommonLegacyMovementSettings>(Inner->GetObjectPropertyValue(Helper.GetRawPtr(I))))
+                return S;
+        return nullptr;
+    }
+}
+
+ALocalRubberbandMoverPawn::ALocalRubberbandMoverPawn()
+{
+    bReplicates=true;
+    SetReplicateMovement(false); // Network Prediction owns transform replication.
+    SetNetUpdateFrequency(60.f);
+    SetMinNetUpdateFrequency(30.f);
+    PrimaryActorTick.bCanEverTick=true;
+    bUseControllerRotationPitch=bUseControllerRotationYaw=bUseControllerRotationRoll=false;
+    Capsule=CreateDefaultSubobject<UCapsuleComponent>(TEXT("Capsule"));
+    Capsule->InitCapsuleSize(42.f,96.f);
+    Capsule->SetCollisionProfileName(TEXT("Pawn"));
+    RootComponent=Capsule;
+    Mesh=CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("Mesh"));
+    Mesh->SetupAttachment(Capsule);
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    CameraBoom=CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
+    CameraBoom->SetupAttachment(Capsule);
+    FollowCamera=CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
+    FollowCamera->SetupAttachment(CameraBoom,USpringArmComponent::SocketName);
+    Mover=CreateDefaultSubobject<UCharacterMoverComponent>(TEXT("Mover"));
+    Mover->BackendClass=UMoverNetworkPredictionLiaisonComponent::StaticClass();
+    Mover->InputProducer=this;
+    Mover->bGatherInputFromAllInputProducerComponents=false;
+    Mover->SmoothingMode=EMoverSmoothingMode::VisualComponentOffset;
+    if (Mover->MovementModes.IsEmpty())
+    {
+        Mover->MovementModes.Add(TEXT("Walking"),CreateDefaultSubobject<UWalkingMode>(TEXT("Walking")));
+        Mover->MovementModes.Add(TEXT("Falling"),CreateDefaultSubobject<UFallingMode>(TEXT("Falling")));
+        Mover->StartingMovementMode=TEXT("Walking");
+    }
+}
+
+void ALocalRubberbandMoverPawn::PostInitializeComponents()
+{
+    Super::PostInitializeComponents();
+    if (!GetWorld() || !GetWorld()->IsGameWorld()) return;
+    // Same class used by BP_LocalRubberbandGameMode in the comparison map.
+    auto* RefClass=LoadClass<ALocalRubberbandCharacter>(nullptr,TEXT("/Game/SCB/LocalRubberband/BP_LocalRubberbandCharacter_Clean.BP_LocalRubberbandCharacter_Clean_C"));
+    const auto* Ref=RefClass ? RefClass->GetDefaultObject<ALocalRubberbandCharacter>() : nullptr;
+    if (!Ref) { UE_LOG(LogTemp,Error,TEXT("[LRB Parity] CMC reference unavailable")); return; }
+    const auto* C=Ref->GetCharacterMovement();
+    const auto* RC=Ref->GetCapsuleComponent();
+    const auto* RM=Ref->GetMesh();
+    const auto* RB=Ref->GetCameraBoom();
+    const auto* RF=Ref->GetFollowCamera();
+    Capsule->SetCapsuleSize(RC->GetUnscaledCapsuleRadius(),RC->GetUnscaledCapsuleHalfHeight());
+    Capsule->SetCollisionProfileName(RC->GetCollisionProfileName());
+    Mesh->SetSkeletalMesh(RM->GetSkeletalMeshAsset());
+    Mesh->SetRelativeTransform(RM->GetRelativeTransform());
+    for (int32 I=0;I<RM->GetNumMaterials();++I) Mesh->SetMaterial(I,RM->GetMaterial(I));
+    CameraBoom->SetRelativeTransform(RB->GetRelativeTransform());
+    CameraBoom->TargetArmLength=RB->TargetArmLength;
+    CameraBoom->SocketOffset=RB->SocketOffset; CameraBoom->TargetOffset=RB->TargetOffset;
+    CameraBoom->bUsePawnControlRotation=RB->bUsePawnControlRotation;
+    CameraBoom->bInheritPitch=RB->bInheritPitch; CameraBoom->bInheritYaw=RB->bInheritYaw; CameraBoom->bInheritRoll=RB->bInheritRoll;
+    CameraBoom->bDoCollisionTest=RB->bDoCollisionTest; CameraBoom->ProbeSize=RB->ProbeSize; CameraBoom->ProbeChannel=RB->ProbeChannel;
+    CameraBoom->bEnableCameraLag=RB->bEnableCameraLag; CameraBoom->CameraLagSpeed=RB->CameraLagSpeed;
+    CameraBoom->bEnableCameraRotationLag=RB->bEnableCameraRotationLag; CameraBoom->CameraRotationLagSpeed=RB->CameraRotationLagSpeed;
+    CameraBoom->CameraLagMaxDistance=RB->CameraLagMaxDistance; CameraBoom->bUseCameraLagSubstepping=RB->bUseCameraLagSubstepping; CameraBoom->CameraLagMaxTimeStep=RB->CameraLagMaxTimeStep;
+    FollowCamera->SetRelativeTransform(RF->GetRelativeTransform()); FollowCamera->SetFieldOfView(RF->FieldOfView); FollowCamera->bUsePawnControlRotation=RF->bUsePawnControlRotation;
+    MoveAction=ReadAction(Ref,TEXT("MoveAction")); LookAction=ReadAction(Ref,TEXT("LookAction")); MouseLookAction=ReadAction(Ref,TEXT("MouseLookAction")); JumpAction=ReadAction(Ref,TEXT("JumpAction"));
+    // ABP_PlayerCombat casts to ACharacter/CMC. Use the same locomotion blendspace instead of that incompatible graph.
+    auto* Blend=LoadObject<UBlendSpace>(nullptr,TEXT("/Game/Characters/Mannequins/Anims/Unarmed/BS_Idle_Walk_Run.BS_Idle_Walk_Run"));
+    if (Blend) { bSpeedAxisX=Blend->GetBlendParameter(0).DisplayName.Equals(TEXT("Speed"),ESearchCase::IgnoreCase); Mesh->PlayAnimation(Blend,true); }
+    const bool bRoot=CallComponentSetter(Mover,TEXT("SetUpdatedComponent"),Capsule);
+    const bool bVisual=CallComponentSetter(Mover,TEXT("SetPrimaryVisualComponent"),Mesh);
+    // SetPrimaryVisualComponent may cache the base transform; explicitly set it after copying the mesh offset.
+    if (UFunction* Fn=Mover->FindFunction(TEXT("SetBaseVisualComponentTransform")))
+    {
+        FStructOnScope Params(Fn);
+        for (TFieldIterator<FStructProperty> It(Fn);It;++It)
+            if (It->HasAnyPropertyFlags(CPF_Parm) && It->Struct==TBaseStructure<FTransform>::Get())
+            { *It->ContainerPtrToValuePtr<FTransform>(Params.GetStructMemory())=Mesh->GetRelativeTransform(); Mover->ProcessEvent(Fn,Params.GetStructMemory()); break; }
+    }
+    Settings=FindLegacySettings(Mover);
+    if (!Settings || Settings->HasAnyFlags(RF_ClassDefaultObject|RF_ArchetypeObject) || !Settings->IsIn(Mover))
+    { UE_LOG(LogTemp,Error,TEXT("[LRB Parity] Instance movement settings unavailable")); return; }
+    Settings->MaxSpeed=C->MaxWalkSpeed; Settings->Acceleration=C->MaxAcceleration;
+    Settings->Deceleration=C->BrakingDecelerationWalking; Settings->GroundFriction=C->GroundFriction;
+    Settings->BrakingFriction=C->BrakingFriction; Settings->BrakingFrictionFactor=C->BrakingFrictionFactor;
+    Settings->bUseSeparateBrakingFriction=C->bUseSeparateBrakingFriction;
+    Settings->TurningRate=C->RotationRate.Yaw; Settings->JumpUpwardsSpeed=C->JumpZVelocity;
+    Settings->MaxStepHeight=C->MaxStepHeight; Settings->MaxWalkSlopeCosine=C->GetWalkableFloorZ();
+    bReady=bRoot&&bVisual&&MoveAction&&Mesh->GetSkeletalMeshAsset()!=nullptr&&Blend!=nullptr;
+    UE_LOG(LogTemp,Display,TEXT("[LRB Parity] %s ready=%d speed=%.1f accel=%.1f brake=%.1f friction=%.1f turn=%.1f camera=%.1f fov=%.1f"),*GetName(),bReady,Settings->MaxSpeed,Settings->Acceleration,Settings->Deceleration,Settings->GroundFriction,Settings->TurningRate,CameraBoom->TargetArmLength,FollowCamera->FieldOfView);
+}
+
+void ALocalRubberbandMoverPawn::SetupPlayerInputComponent(UInputComponent* Input)
+{
+    Super::SetupPlayerInputComponent(Input);
+    if (auto* E=Cast<UEnhancedInputComponent>(Input))
+    {
+        if (MoveAction) { E->BindAction(MoveAction,ETriggerEvent::Triggered,this,&ALocalRubberbandMoverPawn::Move); E->BindAction(MoveAction,ETriggerEvent::Completed,this,&ALocalRubberbandMoverPawn::StopMove); E->BindAction(MoveAction,ETriggerEvent::Canceled,this,&ALocalRubberbandMoverPawn::StopMove); }
+        if (LookAction) E->BindAction(LookAction,ETriggerEvent::Triggered,this,&ALocalRubberbandMoverPawn::Look);
+        if (MouseLookAction && MouseLookAction!=LookAction) E->BindAction(MouseLookAction,ETriggerEvent::Triggered,this,&ALocalRubberbandMoverPawn::Look);
+        if (JumpAction) { E->BindAction(JumpAction,ETriggerEvent::Started,this,&ALocalRubberbandMoverPawn::JumpPressed); E->BindAction(JumpAction,ETriggerEvent::Completed,this,&ALocalRubberbandMoverPawn::JumpReleased); E->BindAction(JumpAction,ETriggerEvent::Canceled,this,&ALocalRubberbandMoverPawn::JumpReleased); }
+    }
+}
+void ALocalRubberbandMoverPawn::Move(const FInputActionValue& V) { MoveAxes=V.Get<FVector2D>(); }
+void ALocalRubberbandMoverPawn::StopMove(const FInputActionValue&) { MoveAxes=FVector2D::ZeroVector; }
+void ALocalRubberbandMoverPawn::Look(const FInputActionValue& V) { const auto A=V.Get<FVector2D>(); AddControllerYawInput(A.X); AddControllerPitchInput(A.Y); }
+void ALocalRubberbandMoverPawn::JumpPressed(const FInputActionValue&) { bJumpHeld=bJumpEdge=true; }
+void ALocalRubberbandMoverPawn::JumpReleased(const FInputActionValue&) { bJumpHeld=false; }
+void ALocalRubberbandMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& Cmd)
+{
+    auto& Input=Cmd.InputCollection.FindOrAddMutableDataByType<FCharacterDefaultInputs>();
+    const bool bLocal=IsLocallyControlled() && GetController();
+    const FRotator Control=bLocal?GetController()->GetControlRotation():FRotator::ZeroRotator;
+    const FRotationMatrix Yaw(FRotator(0.f,Control.Yaw,0.f));
+    const FVector Intent=bLocal?(Yaw.GetUnitAxis(EAxis::X)*MoveAxes.Y+Yaw.GetUnitAxis(EAxis::Y)*MoveAxes.X).GetClampedToMaxSize(1.f):FVector::ZeroVector;
+    Input.ControlRotation=Control;
+    Input.SetMoveInput(EMoveInputType::DirectionalIntent,Intent);
+    Input.OrientationIntent=Intent.GetSafeNormal();
+    Input.bIsJumpPressed=bLocal&&bJumpHeld; Input.bIsJumpJustPressed=bLocal&&bJumpEdge; bJumpEdge=false;
+}
+FVector ALocalRubberbandMoverPawn::GetVelocity() const
+{
+    // Public Blueprint getter, no dependency on a MinimalAPI native export.
+    if (Mover)
+        if (UFunction* Fn=Mover->FindFunction(TEXT("GetVelocity")))
+        {
+            FStructOnScope Params(Fn); Mover->ProcessEvent(Fn,Params.GetStructMemory());
+            if (auto* P=CastField<FStructProperty>(Fn->GetReturnProperty()); P && P->Struct==TBaseStructure<FVector>::Get()) return *P->ContainerPtrToValuePtr<FVector>(Params.GetStructMemory());
+        }
+    return FVector::ZeroVector;
+}
+void ALocalRubberbandMoverPawn::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (auto* Anim=Mesh->GetSingleNodeInstance())
+    {
+        const FVector V=GetVelocity();
+        const FVector Local=GetActorRotation().UnrotateVector(V);
+        const float Direction=V.Size2D()>1.f?FMath::Clamp(FMath::RadiansToDegrees(FMath::Atan2(Local.Y,Local.X)),-45.0,45.0):0.f;
+        Anim->SetBlendSpacePosition(bSpeedAxisX?FVector(V.Size2D(),Direction,0.f):FVector(Direction,V.Size2D(),0.f));
+    }
+}

@@ -4,6 +4,7 @@
 #include "GameFramework/Character.h"
 #include "LocalRubberbandCharacter.h"
 #include "LocalRubberbandManual.h"
+#include "LocalRubberbandComparisonSubsystem.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -67,7 +68,7 @@ bool ULocalRubberbandMovementComponent::IsDemoPawn() const
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
     return CharacterOwner && CharacterOwner->IsLocallyControlled() &&
         CharacterOwner->GetLocalRole()==ROLE_AutonomousProxy &&
-        LocalRubberbandManual::IsManualMap(GetWorld()) && GetWorld()->GetNetMode()==NM_Client;
+        (LocalRubberbandManual::IsManualMap(GetWorld()) || ULocalRubberbandComparisonSubsystem::IsComparisonMap(GetWorld())) && GetWorld()->GetNetMode()==NM_Client;
 #else
     return false;
 #endif
@@ -82,6 +83,13 @@ void ULocalRubberbandMovementComponent::ToggleDemoMitigation()
     // Mode changes affect future corrections; clear old residual immediately.
     DemoVisualOffset = FVector::ZeroVector;
     bDemoPending = false;
+}
+
+void ULocalRubberbandMovementComponent::SetComparisonMitigation(bool bEnabled)
+{
+    if (!IsDemoPawn() || !ULocalRubberbandComparisonSubsystem::IsComparisonMap(GetWorld())) return;
+    bDemoFaults = false;
+    if (bDemoMitigation != bEnabled) ToggleDemoMitigation();
 }
 
 void ULocalRubberbandMovementComponent::ToggleDemoFaults()
@@ -205,6 +213,8 @@ void ULocalRubberbandMovementComponent::TickDemo(float DeltaTime)
             if (auto* Boom=C->GetCameraBoom()) Boom->AddTickPrerequisiteComponent(this);
         bDemoTickOrderSet=true;
     }
+    // The comparison map uses the same packet fault for both backends.
+    if (ULocalRubberbandComparisonSubsystem::IsComparisonMap(GetWorld())) return;
     // Retry shortly if standing or no matching server pawn; inject only
     // every four seconds after a successful disturbance.
     if (bDemoFaults)

@@ -10,6 +10,10 @@ class GE_AIREPLICATION_API ULocalRubberbandMovementComponent : public UCharacter
     GENERATED_BODY()
 public:
     void ToggleDemoMitigation();
+    void SetComparisonMitigation(bool bEnabled);
+    int32 GetDemoCorrectionCount() const { return DemoCorrectionCount; }
+    float GetDemoLastShift() const { return DemoLastShift; }
+    float GetDemoVisualOffset() const { return DemoVisualOffset.Size(); }
     void ToggleDemoFaults();
     void DisableDemoForRecording();
     void ResetObservation() { FirstEvent = LastEvent = 0; }

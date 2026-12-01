@@ -1,0 +1,50 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Pawn.h"
+#include "MoverSimulationTypes.h"
+#include "LocalRubberbandMoverPawn.generated.h"
+
+class UCapsuleComponent;
+class USkeletalMeshComponent;
+class USpringArmComponent;
+class UCameraComponent;
+class UCharacterMoverComponent;
+class UInputAction;
+class UCommonLegacyMovementSettings;
+struct FInputActionValue;
+
+// A project-owned comparison pawn. Mover/NetworkPrediction own movement, not this actor's Tick.
+UCLASS()
+class GE_AIREPLICATION_API ALocalRubberbandMoverPawn : public APawn, public IMoverInputProducerInterface
+{
+    GENERATED_BODY()
+public:
+    ALocalRubberbandMoverPawn();
+    virtual void PostInitializeComponents() override;
+    virtual void SetupPlayerInputComponent(UInputComponent* Input) override;
+    virtual void ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& InputCmdResult) override;
+    virtual FVector GetVelocity() const override;
+    virtual void Tick(float DeltaSeconds) override;
+    bool IsComparisonReady() const { return bReady; }
+    const UCommonLegacyMovementSettings* GetComparisonSettings() const { return Settings; }
+private:
+    void Move(const FInputActionValue& Value);
+    void StopMove(const FInputActionValue& Value);
+    void Look(const FInputActionValue& Value);
+    void JumpPressed(const FInputActionValue& Value);
+    void JumpReleased(const FInputActionValue& Value);
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UCapsuleComponent> Capsule;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USkeletalMeshComponent> Mesh;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USpringArmComponent> CameraBoom;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> FollowCamera;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UCharacterMoverComponent> Mover;
+    UPROPERTY(Transient) TObjectPtr<UCommonLegacyMovementSettings> Settings;
+    UPROPERTY(Transient) TObjectPtr<UInputAction> MoveAction;
+UPROPERTY(Transient) TObjectPtr<UInputAction> LookAction;
+UPROPERTY(Transient) TObjectPtr<UInputAction> MouseLookAction;
+UPROPERTY(Transient) TObjectPtr<UInputAction> JumpAction;
+    FVector2D MoveAxes=FVector2D::ZeroVector;
+    bool bSpeedAxisX=false;
+    bool bJumpHeld=false, bJumpEdge=false, bReady=false;
+};
