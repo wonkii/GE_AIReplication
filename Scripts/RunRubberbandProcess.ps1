@@ -59,6 +59,8 @@ $Inv = [Globalization.CultureInfo]::InvariantCulture
 
 function Get-Emulation([string]$Name) {
     # N0 | L<ms> | J<min>-<max>, 끝에 -P<손실%> (rb.Batch와 같은 규칙)
+    # W(서서히 변하는 지연)는 매 프레임 지연을 바꿔야 해서 PIE의 rb.Batch / rb.Plan에서만 된다.
+    if ($Name -match '^W') { throw "W 조건($Name)은 PIE의 rb.Plan C,R 또는 rb.Batch로만 측정할 수 있습니다." }
     if ($Name -notmatch '^(N0|L(\d+)|J(\d+)-(\d+))(?:-P(\d+))?$') { throw "알 수 없는 조건: $Name" }
     $min = 0; $max = 0
     if ($Matches[2]) { $min = [int]$Matches[2]; $max = $min }

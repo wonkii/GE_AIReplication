@@ -39,7 +39,7 @@ def num(value):
 
 
 def cond_info(c):
-    m = re.match(r"^(N0|L(\d+)|J(\d+)-(\d+))(?:-P(\d+))?$", c or "", re.I)
+    m = re.match(r"^(N0|L(\d+)|[JW](\d+)-(\d+)(?:-[ST][\d.]+)*)(?:-P(\d+))?$", c or "", re.I)
     lo = hi = loss = 0
     if m:
         if m.group(2):

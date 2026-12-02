@@ -40,9 +40,9 @@ VARIANT_ORDER = ["Dis", "Lin", "Exp", "Exp-0.10", "Exp-0.15", "Exp-0.25", "Exp-0
 
 
 def condition_info(condition):
-    """N0 | L<ms> | J<min>-<max>, optional -P<loss%> (same grammar as rb.Batch)."""
+    """N0 | L<ms> | J<min>-<max> | W<min>-<max>[-S<ms>][-T<s>], optional -P<loss%> (same grammar as rb.Batch)."""
     info = {"LagMin": 0, "LagMax": 0, "Loss": 0}
-    m = re.match(r"^(N0|L(\d+)|J(\d+)-(\d+))(?:-P(\d+))?$", condition or "", re.I)
+    m = re.match(r"^(N0|L(\d+)|[JW](\d+)-(\d+)(?:-[ST][\d.]+)*)(?:-P(\d+))?$", condition or "", re.I)
     if m:
         if m.group(2):
             info["LagMin"] = info["LagMax"] = int(m.group(2))
@@ -50,6 +50,8 @@ def condition_info(condition):
             info["LagMin"], info["LagMax"] = int(m.group(3)), int(m.group(4))
         info["Loss"] = int(m.group(5) or 0)
     info["JitterSpanMs"] = info["LagMax"] - info["LagMin"]
+    # W = lag drifting smoothly over the range (realistic), J = independent random lag per packet (harsh).
+    info["Wander"] = 1 if (condition or "").upper().startswith("W") else 0
     return info
 
 
@@ -395,7 +397,7 @@ def matrix(rows, key, label):
     modes = [m for m in VARIANT_ORDER if m in present] + sorted(present - set(VARIANT_ORDER))
     def cond_key(c):
         i = condition_info(c)
-        return (i["LagMin"] + i["LagMax"], i["JitterSpanMs"], i["Loss"], c)
+        return (i["LagMin"] + i["LagMax"], i["JitterSpanMs"], i["Wander"], i["Loss"], c)
     conds = sorted({r["Condition"] for r in rows}, key=cond_key)
     lines = [f"### {label}", "", "| 조건 | " + " | ".join(modes) + " |", "|---|" + "---|" * len(modes)]
     for c in conds:
