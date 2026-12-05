@@ -3,6 +3,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "Engine/NetDriver.h"
 #include "MoverTypes.h"
+#include "MoverSimulationTypes.h"
 #include "LocalRubberbandComparisonSubsystem.generated.h"
 
 class APawn;
@@ -28,13 +29,33 @@ private:
     // Keep UFUNCTION visible to UHT in all configurations.
     UFUNCTION()
     void ObserveMoverRollback(const FMoverTimeStep& NewTimeStep, const FMoverTimeStep& InvalidatedTimeStep);
+    UFUNCTION()
+    void ObserveMatrixClientTick(const FMoverTimeStep& Step);
+    UFUNCTION()
+    void ObserveMatrixServerTick(const FMoverTimeStep& Step);
+    UFUNCTION()
+    void ObserveDiagClientPre(const FMoverTimeStep& Step, const FMoverInputCmdContext& Cmd);
+    UFUNCTION()
+    void ObserveDiagServerPre(const FMoverTimeStep& Step, const FMoverInputCmdContext& Cmd);
+    UFUNCTION()
+    void ObserveDiagFinalize(const FMoverSyncState& Sync, const FMoverAuxStateContext& Aux);
+    UFUNCTION()
+    void ObserveDiagRollback(const FMoverTimeStep& Step, const FMoverTimeStep& Invalidated);
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
     void RestoreNetwork();
+    bool bDiagnostic=false, bDiagCamera=false, bPrevH=false, bPrevG=false;
+    FString PendingDiagRows;
+    int32 DiagSequence=0, DiagRollbackSerial=0;
+    FDelegateHandle EndFrameHandle;
+    void ObserveDiagEndFrame();
+    void RecordDiag(UMoverComponent* M, const TCHAR* Phase, const FMoverTimeStep* Step=nullptr, const FMoverInputCmdContext* Cmd=nullptr, const FMoverSyncState* Sync=nullptr, const FMoverTimeStep* Invalidated=nullptr);
+    bool CheckDiagSettings(APawn* Pawn, double Now);
+
     bool SwitchPawn(APlayerController* PC, bool bWantMover);
     void CaptureCMCContexts(APlayerController* PC);
     void RestoreCMCContexts(APlayerController* PC);
     void StartBurst();
-    bool StartAutoRun(APlayerController* PC, double Now, bool bCleanOnly);
+    bool StartAutoRun(APlayerController* PC, double Now, bool bCleanOnly, bool bResearchOnly=false, bool bMatrixOnly=false, bool bDiagOnly=false, bool bFollowVisual=false);
     bool StartAutoTrial(APlayerController* PC, int32 Mode, double Now);
     bool TickAutoRun(APlayerController* PC, APawn* Pawn, double Now);
     void EndAutoRun(bool bComplete, const TCHAR* Reason);
@@ -50,7 +71,20 @@ private:
     int32 AutoMode=0, AutoDirection=0, AutoSampleCount=0;
     TWeakObjectPtr<UNetDriver> CleanDriver, CleanServerDriver;
     FPacketSimulationSettings CleanOriginal, CleanServerOriginal;
-    bool bAutoClean=false, bPrevN=false;
+    bool bAutoClean=false, bPrevN=false, bPrevK=false;
+    bool bResearch=false, bResearchProfileApplied=false;
+    int32 ResearchTrial=0;
+    void ApplyResearchProfile();
+    bool bMatrix=false, bPrevJ=false, bMatrixTurned=false, bMatrixReleased=false, bMatrixFaultStarted=false;
+    TWeakObjectPtr<UMoverComponent> MatrixClientMover, MatrixServerMover;
+    FString PendingSimRows;
+    int32 MatrixClientTicks=0, MatrixServerTicks=0;
+    bool BindMatrixTelemetry(APawn* Pawn);
+    void UnbindMatrixTelemetry();
+    void RecordMatrixTick(UMoverComponent* M, const FMoverTimeStep& Step, bool bServer);
+    bool TickMatrixTrial(APlayerController* PC, APawn* P, double Now);
+    FString ResearchCondition() const;
+    int32 ResearchTotal() const;
     bool bAutoRun=false, bAutoRunningTrial=false, bAutoBeforeRun=false, bPrevO=false, bAutoLookLocked=false;
     void ResetTelemetry();
     void UnbindTelemetry();

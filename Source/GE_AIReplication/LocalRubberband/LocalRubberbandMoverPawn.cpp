@@ -164,7 +164,7 @@ void ALocalRubberbandMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMo
     const bool bLocal=IsLocallyControlled() && GetController();
     const FRotator Control=bLocal?GetController()->GetControlRotation():FRotator::ZeroRotator;
     const FRotationMatrix Yaw(FRotator(0.f,Control.Yaw,0.f));
-    const FVector Intent=bLocal?(Yaw.GetUnitAxis(EAxis::X)*MoveAxes.Y+Yaw.GetUnitAxis(EAxis::Y)*MoveAxes.X).GetClampedToMaxSize(1.f):FVector::ZeroVector;
+    const FVector Intent=bLocal&&bResearchIntent&&GetLocalRole()==ROLE_AutonomousProxy?ResearchIntent:bLocal?(Yaw.GetUnitAxis(EAxis::X)*MoveAxes.Y+Yaw.GetUnitAxis(EAxis::Y)*MoveAxes.X).GetClampedToMaxSize(1.f):FVector::ZeroVector;
     Input.ControlRotation=Control;
     Input.SetMoveInput(EMoveInputType::DirectionalIntent,Intent);
     Input.OrientationIntent=Intent.GetSafeNormal();
@@ -191,4 +191,13 @@ void ALocalRubberbandMoverPawn::Tick(float DeltaSeconds)
         const float Direction=V.Size2D()>1.f?FMath::Clamp(FMath::RadiansToDegrees(FMath::Atan2(Local.Y,Local.X)),-45.0,45.0):0.f;
         Anim->SetBlendSpacePosition(bSpeedAxisX?FVector(V.Size2D(),Direction,0.f):FVector(Direction,V.Size2D(),0.f));
     }
+}
+
+// Only called for the fresh autonomous diagnostic pawn. No movement or collision changes.
+bool ALocalRubberbandMoverPawn::SetDiagnosticCameraFollow(bool bFollow)
+{
+    if (!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy || !CameraBoom || !Mesh || !Capsule) return false;
+    USceneComponent* Parent=bFollow?static_cast<USceneComponent*>(Mesh.Get()):static_cast<USceneComponent*>(Capsule.Get());
+    if (CameraBoom->GetAttachParent()==Parent) return true;
+    return CameraBoom->AttachToComponent(Parent,FAttachmentTransformRules::KeepWorldTransform);
 }

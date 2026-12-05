@@ -1,5 +1,13 @@
 #include "LocalRubberbandComparisonSubsystem.h"
 #include "LocalRubberbandAutoPlan.h"
+#include "LocalRubberbandResearchPlan.h"
+#include "LocalRubberbandMatrixPlan.h"
+#include "MoverDataModelTypes.h"
+#include "NetworkPredictionWorldManager.h"
+#include "Backends/MoverNetworkPredictionLiaison.h"
+#include "Misc/CoreDelegates.h"
+#include "HAL/IConsoleManager.h"
+#include "EngineGlobals.h"
 #include "LocalRubberbandMoverPawn.h"
 #include "GameFramework/PlayerInput.h"
 #include "EnhancedActionKeyMapping.h"
@@ -156,7 +164,7 @@ bool ULocalRubberbandComparisonSubsystem::SwitchPawn(APlayerController* PC, bool
     UClass* Class = bWantMover ? ALocalRubberbandMoverPawn::StaticClass() : GM->GetDefaultPawnClassForController(ServerPC);
     if (!Class) { Notice = TEXT("Comparison pawn class missing"); return false; }
     APawn* Old = ServerPC->GetPawn();
-    AActor* Start = bAutoRun && AutoMode>1 ? AutoPlayerStart.Get() : GM->FindPlayerStart(ServerPC);
+    AActor* Start = bAutoRun && AutoPlayerStart.IsValid() ? AutoPlayerStart.Get() : GM->FindPlayerStart(ServerPC);
     if (!Start) { Notice = TEXT("PlayerStart missing"); return false; }
     if (CMC(PC->GetPawn())) CaptureCMCContexts(PC);
     if (bWantMover && !bContextsSaved) { Notice = TEXT("CMC input mappings not ready; try again after spawn"); return false; }
@@ -230,11 +238,11 @@ bool ULocalRubberbandComparisonSubsystem::WriteAutoEvent(const TCHAR* Event, con
 {
     if (AutoRunPath.IsEmpty()) return false;
     const FString TrialTime=bAutoRunningTrial?FString::Printf(TEXT("%.6f"),Now-AutoTrialStart):TEXT("NA");
-    const FString Row=FString::Printf(TEXT("%.6f,%d,%s,%s,%s\n"),Now-AutoRunStart,AutoMode,*TrialTime,Event,Detail);
+    const FString Row=FString::Printf(TEXT("%.6f,%d,%s,%s,%s,%d,%s\n"),Now-AutoRunStart,AutoMode,*TrialTime,Event,Detail,bResearch?ResearchTrial+1:0,bResearch?*ResearchCondition():TEXT("NA"));
     return FFileHelper::SaveStringToFile(Row,*FPaths::Combine(AutoRunPath,TEXT("auto_events.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM,&IFileManager::Get(),FILEWRITE_Append);
 }
 
-bool ULocalRubberbandComparisonSubsystem::StartAutoRun(APlayerController* PC, double Now, bool bCleanOnly)
+bool ULocalRubberbandComparisonSubsystem::StartAutoRun(APlayerController* PC, double Now, bool bCleanOnly, bool bResearchOnly, bool bMatrixOnly, bool bDiagOnly, bool bFollowVisual)
 {
     if (!PC || !PC->GetPawn() || bSwitching || !HasAutoMovementKeys(PC) || !GetWorld()->GetNetDriver())
     { Notice=TEXT("Auto unavailable: wait for pawn and W/S mappings"); return false; }
@@ -243,12 +251,19 @@ bool ULocalRubberbandComparisonSubsystem::StartAutoRun(APlayerController* PC, do
     FlushTelemetry();
     ResetTelemetry();
     TelemetryPath.Reset(); PendingRows.Reset(); PendingEvents.Reset(); bWriteFailed=false; SegmentId=0;
-    AutoRunPath=FPaths::Combine(FPaths::ProjectSavedDir(),bCleanOnly?TEXT("Experiments/LocalRubberbandCompareClean"):TEXT("Experiments/LocalRubberbandCompareAuto"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
-    if (!IFileManager::Get().MakeDirectory(*AutoRunPath,true) || !FFileHelper::SaveStringToFile(TEXT("auto_time_s,trial_mode,trial_time_s,event,detail\n"),*FPaths::Combine(AutoRunPath,TEXT("auto_events.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
-    { Notice=TEXT("Auto cancelled: cannot create CSV"); AutoRunPath.Reset(); return false; }
+    bDiagnostic=bDiagOnly; bDiagCamera=bFollowVisual; DiagSequence=0; PendingDiagRows.Reset();
+    bMatrix=bMatrixOnly||bDiagnostic; bResearch=bResearchOnly||bMatrix; ResearchTrial=0; bResearchProfileApplied=false;
+    AutoRunPath=FPaths::Combine(FPaths::ProjectSavedDir(),bDiagnostic?TEXT("Experiments/LocalRubberbandMoverDiagnostic"):bMatrix?TEXT("Experiments/LocalRubberbandMoverMatrix"):bResearch?TEXT("Experiments/LocalRubberbandMoverResearch"):bCleanOnly?TEXT("Experiments/LocalRubberbandCompareClean"):TEXT("Experiments/LocalRubberbandCompareAuto"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
+    if (!IFileManager::Get().MakeDirectory(*AutoRunPath,true) || !FFileHelper::SaveStringToFile(TEXT("auto_time_s,trial_mode,trial_time_s,event,detail,research_trial,condition\n"),*FPaths::Combine(AutoRunPath,TEXT("auto_events.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+    { Notice=TEXT("Auto cancelled: cannot create CSV"); bResearch=false; bMatrix=false; bDiagnostic=false; AutoRunPath.Reset(); return false; }
+    if (bMatrix && !FFileHelper::SaveStringToFile(TEXT("time_s,trial,condition,role,frame,base_ms,step_ms,resim,first_resim,cache_frame,cache_base_ms,input_x,input_y,input_z,root_x,root_y,root_z,vx,vy,vz\n"),*FPaths::Combine(AutoRunPath,TEXT("simulation_ticks.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+    { Notice=TEXT("Matrix: simulation CSV create failed"); bDiagnostic=bMatrix=bResearch=false; AutoRunPath.Reset(); return false; }
+    if (bDiagnostic && !FFileHelper::SaveStringToFile(TEXT("time_s,trial,condition,seq,engine_frame,phase,role,step_frame,base_ms,step_ms,resim,first_resim,invalidated_frame,rollback_serial,np_pending,np_offset,np_step_ms,np_smoothing,np_disable_smoothing,cache_frame,cache_base_ms,input_x,input_y,input_z,root_x,root_y,root_z,visual_x,visual_y,visual_z,camera_x,camera_y,camera_z,sync_x,sync_y,sync_z,sync_vx,sync_vy,sync_vz,pending_sync_x,pending_sync_y,pending_sync_z,presentation_x,presentation_y,presentation_z,prev_presentation_x,prev_presentation_y,prev_presentation_z\n"),*FPaths::Combine(AutoRunPath,TEXT("diagnostic_phases.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+    { Notice=TEXT("Diagnostic CSV create failed"); bDiagnostic=bDiagnostic=bMatrix=bResearch=false; AutoRunPath.Reset(); return false; }
+    PendingSimRows.Reset();
     AutoRunStart=Now; AutoMode=0; bAutoRun=true; bAutoClean=bCleanOnly; bAutoRunningTrial=false;
     bAutoBeforeRun=bAuto; bAuto=false; RestoreNetwork();
-    if (bAutoClean)
+    if (bAutoClean || bResearch)
     {
         auto* Driver=GetWorld()->GetNetDriver();
         CleanDriver=Driver; CleanOriginal=Driver->PacketSimulationSettings;
@@ -265,13 +280,17 @@ bool ULocalRubberbandComparisonSubsystem::StartAutoRun(APlayerController* PC, do
     }
     AutoController=PC; PC->SetIgnoreLookInput(true); bAutoLookLocked=true;
     UE_LOG(LogTemp,Display,TEXT("[LRB Auto] %s"),*AutoRunPath);
-    if (!WriteAutoEvent(TEXT("run_start"),bAutoClean?TEXT("ABC_20s_clean"):TEXT("ABC_20s_3bursts"),Now)) { EndAutoRun(false,TEXT("event_write_failed")); return false; }
-    return StartAutoTrial(PC,1,Now);
+    if (!WriteAutoEvent(TEXT("run_start"),bDiagnostic?TEXT("MoverDiagnostic_18x7.5s"):bMatrix?TEXT("MoverMatrix_80x7.5s"):bResearch?TEXT("MoverResearch_27x20s"):bAutoClean?TEXT("ABC_20s_clean"):TEXT("ABC_20s_3bursts"),Now)) { EndAutoRun(false,TEXT("event_write_failed")); return false; }
+    return StartAutoTrial(PC,bResearch?3:1,Now);
 }
 
 bool ULocalRubberbandComparisonSubsystem::StartAutoTrial(APlayerController* PC, int32 Mode, double Now)
 {
     DriveAutoInput(PC,0); RestoreNetwork(); FlushTelemetry(); ResetTelemetry();
+    if (bResearch && CleanDriver.IsValid()) CleanDriver->SetPacketSimulationSettings(FPacketSimulationSettings());
+    bResearchProfileApplied=false;
+    bMatrixTurned=bMatrixReleased=bMatrixFaultStarted=false;
+    MatrixClientTicks=MatrixServerTicks=0; DiagRollbackSerial=0;
     bAutoRunningTrial=false; AutoMode=Mode; AutoPreviousPawn=PC->GetPawn(); AutoTrialPawn.Reset();
     AutoReadySince=0.; AutoWaitDeadline=Now+15.; BurstCount=0; AutoSampleCount=0; AutoLastSample=0.;
     // Respawn even between 1 and 2, so no old velocity, visual offset or CMC move history is reused.
@@ -287,6 +306,7 @@ void ULocalRubberbandComparisonSubsystem::EndAutoRun(bool bComplete, const TCHAR
     if (!bAutoRun) return;
     const double Now=FPlatformTime::Seconds();
     auto* PC=AutoController.Get();
+    if (auto* MP=Cast<ALocalRubberbandMoverPawn>(AutoTrialPawn.Get())) MP->SetResearchIntent(false,FVector::ZeroVector);
     DriveAutoInput(PC,0); RestoreNetwork();
     if (CleanDriver.IsValid()) CleanDriver->SetPacketSimulationSettings(CleanOriginal);
     CleanDriver.Reset();
@@ -301,8 +321,23 @@ void ULocalRubberbandComparisonSubsystem::EndAutoRun(bool bComplete, const TCHAR
     Notice=FString::Printf(TEXT("AUTO %s: %s | %s"),bSaved?TEXT("COMPLETE"):TEXT("STOPPED"),bEventOK?Reason:TEXT("event_write_failed"),*AutoRunPath);
     UE_LOG(LogTemp,Display,TEXT("[LRB Auto] %s"),*Notice);
     ResetTelemetry(); TelemetryPath.Reset(); PendingRows.Reset(); PendingEvents.Reset(); SegmentId=0; bWriteFailed=false;
-    bAutoRun=false; bAutoRunningTrial=false; AutoRunPath.Reset(); AutoController.Reset(); AutoPreviousPawn.Reset(); AutoTrialPawn.Reset(); AutoPlayerStart.Reset();
+    bAutoRun=false; bAutoRunningTrial=false; bResearch=false; bMatrix=false; bDiagnostic=false; bDiagCamera=false; bResearchProfileApplied=false; AutoRunPath.Reset(); AutoController.Reset(); AutoPreviousPawn.Reset(); AutoTrialPawn.Reset(); AutoPlayerStart.Reset();
     bAuto=bAutoBeforeRun; NextBurst=Now+5.;
+}
+
+void ULocalRubberbandComparisonSubsystem::ApplyResearchProfile()
+{
+    if (!CleanDriver.IsValid()) return;
+    const auto& P=LocalRubberbandResearchPlan::At(ResearchTrial);
+    FPacketSimulationSettings S;
+    if (P.OutMin==P.OutMax) S.PktLag=P.OutMin;
+    else { S.PktLagMin=P.OutMin; S.PktLagMax=P.OutMax; }
+    S.PktIncomingLagMin=P.InMin; S.PktIncomingLagMax=P.InMax;
+    S.PktLoss=P.OutLoss; S.PktIncomingLoss=P.InLoss;
+    CleanDriver->SetPacketSimulationSettings(S);
+    const auto& Actual=CleanDriver->PacketSimulationSettings;
+    bResearchProfileApplied=Actual.PktLag==S.PktLag && Actual.PktLagMin==S.PktLagMin && Actual.PktLagMax==S.PktLagMax && Actual.PktIncomingLagMin==S.PktIncomingLagMin && Actual.PktIncomingLagMax==S.PktIncomingLagMax && Actual.PktLoss==S.PktLoss && Actual.PktIncomingLoss==S.PktIncomingLoss;
+    UE_LOG(LogTemp,Display,TEXT("[LRB Research] %s applied=%d lag=%d out=%d-%d in=%d-%d loss=%d/%d"),ANSI_TO_TCHAR(P.Name),bResearchProfileApplied,Actual.PktLag,Actual.PktLagMin,Actual.PktLagMax,Actual.PktIncomingLagMin,Actual.PktIncomingLagMax,Actual.PktLoss,Actual.PktIncomingLoss);
 }
 
 bool ULocalRubberbandComparisonSubsystem::TickAutoRun(APlayerController* PC, APawn* P, double Now)
@@ -320,13 +355,20 @@ bool ULocalRubberbandComparisonSubsystem::TickAutoRun(APlayerController* PC, APa
         if (PC->IsInputKeyDown(EKeys::W) || PC->IsInputKeyDown(EKeys::S) || PC->IsInputKeyDown(EKeys::A) || PC->IsInputKeyDown(EKeys::D)) { EndAutoRun(false,TEXT("manual_input")); return false; }
         if (auto* Movement=CMC(P)) Movement->SetComparisonMitigation(AutoMode==2);
         AutoTrialPawn=P; AutoStartPosition=P->GetActorLocation(); AutoTrialStart=Now; AutoLastTick=Now; AutoLastSample=Now; bAutoRunningTrial=true;
-        if (!WriteAutoEvent(TEXT("trial_start"),TEXT("clean_reference_first"),Now)) { EndAutoRun(false,TEXT("event_write_failed")); return false; }
+        if (bMatrix)
+        {
+            if (bDiagnostic && !CheckDiagSettings(P,Now)) { EndAutoRun(false,TEXT("diagnostic_settings_invalid")); return false; }
+            if (!BindMatrixTelemetry(P)) { EndAutoRun(false,TEXT("matrix_bind_failed")); return false; }
+            CastChecked<ALocalRubberbandMoverPawn>(P)->SetResearchIntent(true,FRotator(0.,AutoStartYaw,0.).Vector());
+        }
+        if (!WriteAutoEvent(TEXT("trial_start"),bMatrix?TEXT("matrix_forward"):TEXT("clean_reference_first"),Now)) { EndAutoRun(false,TEXT("event_write_failed")); return false; }
     }
     if (P!=AutoTrialPawn.Get() || !HasAutoMovementKeys(PC) || bWriteFailed || Now-AutoLastTick>0.25 || Now-AutoLastSample>0.5)
     { EndAutoRun(false,TEXT("pawn_mapping_csv_or_tick_gap")); return false; }
-    if (PC->IsInputKeyDown(EKeys::A) || PC->IsInputKeyDown(EKeys::D) || PC->IsInputKeyDown(EKeys::SpaceBar))
+    if (PC->IsInputKeyDown(EKeys::A) || PC->IsInputKeyDown(EKeys::D) || PC->IsInputKeyDown(EKeys::SpaceBar) || (bMatrix && (PC->IsInputKeyDown(EKeys::W) || PC->IsInputKeyDown(EKeys::S))))
     { EndAutoRun(false,TEXT("manual_input")); return false; }
     const double Elapsed=Now-AutoTrialStart;
+    if (bMatrix) return TickMatrixTrial(PC,P,Now);
     // Reject a silent/non-moving input path during the clean reference cycle.
     const FVector Forward=FRotator(0.,AutoStartYaw,0.).Vector();
     const double PreviousElapsed=AutoLastTick-AutoTrialStart;
@@ -339,11 +381,23 @@ bool ULocalRubberbandComparisonSubsystem::TickAutoRun(APlayerController* PC, APa
     if (Elapsed>=TrialSeconds)
     {
         DriveAutoInput(PC,0); RestoreNetwork(); FlushTelemetry();
-        if (BurstCount!=(bAutoClean?0:FaultCount) || AutoSampleCount<2 || bWriteFailed || !WriteAutoEvent(TEXT("trial_complete"),*FString::Printf(TEXT("samples=%d"),AutoSampleCount),Now))
+        const int32 ExpectedBursts=bResearch?(LocalRubberbandResearchPlan::At(ResearchTrial).Burst?FaultCount:0):(bAutoClean?0:FaultCount);
+        if (BurstCount!=ExpectedBursts || AutoSampleCount<2 || bWriteFailed || !WriteAutoEvent(TEXT("trial_complete"),*FString::Printf(TEXT("samples=%d"),AutoSampleCount),Now))
         { EndAutoRun(false,TEXT("trial_incomplete")); return false; }
-        if (AutoMode==3) EndAutoRun(true,TEXT("all_three_trials"));
+        if (bResearch)
+        {
+            if (ResearchTrial+1>=LocalRubberbandResearchPlan::Total) EndAutoRun(true,TEXT("all_research_trials"));
+            else { ++ResearchTrial; StartAutoTrial(PC,3,Now); }
+        }
+        else if (AutoMode==3) EndAutoRun(true,TEXT("all_three_trials"));
         else StartAutoTrial(PC,AutoMode+1,Now);
         return false;
+    }
+    if (bResearch && !bResearchProfileApplied && Elapsed>=5.)
+    {
+        ApplyResearchProfile();
+        if (!bResearchProfileApplied || !WriteAutoEvent(TEXT("profile_start"),ANSI_TO_TCHAR(LocalRubberbandResearchPlan::At(ResearchTrial).Name),Now))
+        { EndAutoRun(false,TEXT("profile_or_event_failed")); return false; }
     }
     const int32 Direction=InputAt(Elapsed);
     if (Direction!=AutoDirection)
@@ -351,7 +405,7 @@ bool ULocalRubberbandComparisonSubsystem::TickAutoRun(APlayerController* PC, APa
         DriveAutoInput(PC,Direction);
         if (!WriteAutoEvent(TEXT("input"),Direction>0?TEXT("W"):Direction<0?TEXT("S"):TEXT("release"),Now)) { EndAutoRun(false,TEXT("event_write_failed")); return false; }
     }
-    if (!bAutoClean && BurstCount<FaultCount && Elapsed>=FaultTime(BurstCount))
+    if ((bResearch?LocalRubberbandResearchPlan::At(ResearchTrial).Burst:!bAutoClean) && BurstCount<FaultCount && Elapsed>=FaultTime(BurstCount))
     {
         if (bBurst || Elapsed-FaultTime(BurstCount)>0.25) { EndAutoRun(false,TEXT("fault_schedule_missed")); return false; }
         StartBurst();
@@ -384,10 +438,14 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     APawn* P = PC->GetPawn();
     const bool KeyO=Pressed(PC,EKeys::O,bPrevO);
     const bool KeyN=Pressed(PC,EKeys::N,bPrevN);
-    if (KeyO || KeyN)
+    const bool KeyK=Pressed(PC,EKeys::K,bPrevK);
+    const bool KeyJ=Pressed(PC,EKeys::J,bPrevJ);
+    const bool KeyH=Pressed(PC,EKeys::H,bPrevH);
+    const bool KeyG=Pressed(PC,EKeys::G,bPrevG);
+    if (KeyO || KeyN || KeyK || KeyJ || KeyH || KeyG)
     {
         if (bAutoRun) EndAutoRun(false,TEXT("user_cancel"));
-        else StartAutoRun(PC,Now,KeyN);
+        else StartAutoRun(PC,Now,KeyN,KeyK,KeyJ,KeyH||KeyG,KeyG);
         return;
     }
     if (KeyR && !bAutoRun) { bAuto = !bAuto; RestoreNetwork(); NextBurst = Now + 5.0; }
@@ -445,8 +503,11 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     FString Status = FString::Printf(TEXT("%s | 1 Baseline  2 Mitigation  3 Mover  R Auto %s\n%s | Bursts: %d"), Mode, bAuto ? TEXT("ON") : TEXT("OFF"), bBurst ? TEXT("NETWORK LOSS 100% BOTH") : TEXT("NETWORK RESTORED TO PIE SETTINGS"), BurstCount);
     if (Movement) Status += FString::Printf(TEXT(" | CMC callbacks (pawn total): %d | Last shift: %.0f cm | Offset: %.0f cm"), Movement->GetDemoCorrectionCount(), Movement->GetDemoLastShift(), Movement->GetDemoVisualOffset());
     if (!TelemetryStatus.IsEmpty()) Status += TEXT("\n") + TelemetryStatus;
-    Status += TEXT("\nV: markers | O: loss ABC | N: clean ABC | press again to cancel");
-    if (bAutoRun) Status += FString::Printf(TEXT("\nAUTO %d/3 | %.1f/20s | input %s | O cancel"),AutoMode,Now-AutoTrialStart,AutoDirection>0?TEXT("W"):AutoDirection<0?TEXT("S"):TEXT("REST"));
+    Status += TEXT("\nV: markers | O: loss ABC | N: clean ABC | K: Mover research | J: matrix | H: diagnostic root camera | G: diagnostic visual camera | press again to cancel");
+    if (bAutoRun && !bResearch) Status += FString::Printf(TEXT("\nAUTO %d/3 | %.1f/20s | input %s | O cancel"),AutoMode,Now-AutoTrialStart,AutoDirection>0?TEXT("W"):AutoDirection<0?TEXT("S"):TEXT("REST"));
+    if (bAutoRun && bDiagnostic) Status += FString::Printf(TEXT("\nDIAG %d/%d | %s | camera %s"),ResearchTrial+1,ResearchTotal(),*ResearchCondition(),bDiagCamera?TEXT("visual"):TEXT("root"));
+    if (bAutoRun && bMatrix && !bDiagnostic) Status += FString::Printf(TEXT("\nMATRIX %d/%d | %s | %.1f/7.5s | J cancel"),ResearchTrial+1,ResearchTotal(),*ResearchCondition(),Now-AutoTrialStart);
+    if (bAutoRun && bResearch && !bMatrix) Status += FString::Printf(TEXT("\nRESEARCH %d/%d | %s | %s | %.1f/20s | K cancel"),ResearchTrial+1,LocalRubberbandResearchPlan::Total,ANSI_TO_TCHAR(LocalRubberbandResearchPlan::At(ResearchTrial).Name),bResearchProfileApplied?TEXT("profile applied"):TEXT("clean reference"),Now-AutoTrialStart);
     if (bAutoRun && bAutoClean) Status += TEXT("\nCLEAN RUN: no injected packet loss");
     if (bMover && !bValid && !bSwitching) Status += TEXT("\nMover parity setup not ready: inspect [LRB Parity] Output Log");
     if (!Notice.IsEmpty()) Status += TEXT("\n") + Notice;
@@ -462,6 +523,7 @@ void ULocalRubberbandComparisonSubsystem::Deinitialize()
     if (bAutoRun) EndAutoRun(false,TEXT("pie_ended"));
     RestoreNetwork();
     FWorldDelegates::OnWorldPostActorTick.Remove(PostTickHandle);
+    FCoreDelegates::OnEndFrame.Remove(EndFrameHandle);
     UnbindTelemetry();
     FlushTelemetry();
 #endif
@@ -473,7 +535,10 @@ void ULocalRubberbandComparisonSubsystem::Initialize(FSubsystemCollectionBase& C
     Super::Initialize(Collection);
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
     if (GetWorld() && GetWorld()->WorldType == EWorldType::PIE)
+    {
         PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &ULocalRubberbandComparisonSubsystem::OnPostActorTick);
+        EndFrameHandle=FCoreDelegates::OnEndFrame.AddUObject(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagEndFrame);
+    }
 #endif
 }
 
@@ -484,7 +549,12 @@ void ULocalRubberbandComparisonSubsystem::ObserveMoverRollback(const FMoverTimeS
     ++RollbackCount;
     LastRollbackTo = NewTimeStep.ServerFrame;
     LastRollbackFrom = InvalidatedTimeStep.ServerFrame;
-    if (!bWriteFailed) PendingEvents += FString::Printf(TEXT("%.6f,%d,%d,%d,%d\n"), FPlatformTime::Seconds()-TelemetryStart, SegmentId, RollbackCount, LastRollbackTo, LastRollbackFrom);
+    if (!bWriteFailed)
+    {
+        const AActor* Owner=TelemetryMover->GetOwner();
+        const FVector Pos=Owner?Owner->GetActorLocation():FVector::ZeroVector;
+        PendingEvents += FString::Printf(TEXT("%.6f,%d,%d,%d,%d,%d,%s\n"), FPlatformTime::Seconds()-TelemetryStart, SegmentId, RollbackCount, LastRollbackTo, LastRollbackFrom,bResearch?ResearchTrial+1:0,Owner?*FString::Printf(TEXT("%.3f,%.3f,%.3f"),Pos.X,Pos.Y,Pos.Z):TEXT("NA,NA,NA"));
+    }
 #endif
 }
 
@@ -510,6 +580,16 @@ namespace
             Out = *Return->template ContainerPtrToValuePtr<ValueType>(Params.GetStructMemory());
         }
         return true;
+    }
+
+    FString LastSimFrame(UMoverComponent* M)
+    {
+        UFunction* Fn=M?M->FindFunction(TEXT("GetLastTimeStep")):nullptr;
+        auto* Ret=Fn?CastField<FStructProperty>(Fn->GetReturnProperty()):nullptr;
+        if (!Fn || Fn->NumParms!=1 || !Ret || Ret->Struct!=FMoverTimeStep::StaticStruct()) return TEXT("NA");
+        FStructOnScope Params(Fn); M->ProcessEvent(Fn,Params.GetStructMemory());
+        const auto* Step=Ret->ContainerPtrToValuePtr<FMoverTimeStep>(Params.GetStructMemory());
+        return FString::FromInt(Step->ServerFrame);
     }
 
     APawn* FindComparisonServerPawn(APawn* Client)
@@ -546,6 +626,7 @@ void ULocalRubberbandComparisonSubsystem::UnbindTelemetry()
 void ULocalRubberbandComparisonSubsystem::ResetTelemetry()
 {
     UnbindTelemetry();
+    UnbindMatrixTelemetry();
     bTelemetryActive=false;
     bHasLastSample=false;
     TelemetryPawn.Reset();
@@ -565,7 +646,9 @@ void ULocalRubberbandComparisonSubsystem::FlushTelemetry()
     };
     const bool SamplesOK=Append(PendingRows,TEXT("samples.csv"));
     const bool EventsOK=Append(PendingEvents,TEXT("mover_rollbacks.csv"));
-    bWriteFailed=!(SamplesOK && EventsOK);
+    const bool SimOK=Append(PendingSimRows,TEXT("simulation_ticks.csv"));
+    const bool DiagOK=Append(PendingDiagRows,TEXT("diagnostic_phases.csv"));
+    bWriteFailed=!(SamplesOK && EventsOK && SimOK && DiagOK);
     LastFlushTime=FPlatformTime::Seconds();
 }
 
@@ -578,6 +661,7 @@ void ULocalRubberbandComparisonSubsystem::OnPostActorTick(UWorld* World, ELevelT
     const int32 Mode=CMC(P) ? (RequestedMode==2 ? 2 : 1) : (IsMover(P) && HasNP(P) ? 3 : 0);
     if (!Mode) return;
     SampleTelemetry(P,PC,Mode,FPlatformTime::Seconds(),TelemetryStatus);
+    if (bDiagnostic) RecordDiag(MatrixClientMover.Get(),TEXT("post_actor"));
 }
 
 void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerController* PC, int32 Mode, double Now, FString& Status)
@@ -607,8 +691,8 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
         };
         if (!bWriteFailed)
         {
-            const bool A=WriteHeader(TEXT("samples.csv"),TEXT("time_s,segment,mode,burst_active,burst_count,dt_s,root_x,root_y,root_z,visual_x,visual_y,visual_z,camera_x,camera_y,camera_z,server_x,server_y,server_z,reported_speed_xy,root_sample_speed_xy,visual_sample_speed_xy,camera_sample_speed_xy,visual_offset_cm,server_now_gap_cm,cmc_callbacks,cmc_last_replay_shift_cm,mover_rollbacks,auto_trial_s,auto_input,auto_start_yaw,root_yaw,camera_yaw,camera_pitch\n"));
-            const bool B=WriteHeader(TEXT("mover_rollbacks.csv"),TEXT("time_s,segment,rollback_count,to_server_frame,from_server_frame\n"));
+            const bool A=WriteHeader(TEXT("samples.csv"),TEXT("time_s,segment,mode,burst_active,burst_count,dt_s,root_x,root_y,root_z,visual_x,visual_y,visual_z,camera_x,camera_y,camera_z,server_x,server_y,server_z,reported_speed_xy,root_sample_speed_xy,visual_sample_speed_xy,camera_sample_speed_xy,visual_offset_cm,server_now_gap_cm,cmc_callbacks,cmc_last_replay_shift_cm,mover_rollbacks,auto_trial_s,auto_input,auto_start_yaw,root_yaw,camera_yaw,camera_pitch,research_trial,condition,profile_applied,client_last_sim_frame,server_last_sim_frame,reported_vx,reported_vy,reported_vz,sim_intent_x,sim_intent_y,sim_intent_z,script_intent_x,script_intent_y,script_intent_z\n"));
+            const bool B=WriteHeader(TEXT("mover_rollbacks.csv"),TEXT("time_s,segment,rollback_count,to_server_frame,from_server_frame,research_trial,callback_root_x,callback_root_y,callback_root_z\n"));
             bWriteFailed=!(A&&B);
             UE_LOG(LogTemp, Display, TEXT("[LRB Compare] Telemetry: %s"), *TelemetryPath);
         }
@@ -643,6 +727,9 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
         ServerRoot=nullptr;
         ReadMoverReturn<FObjectPropertyBase>(Server->FindComponentByClass<UMoverComponent>(),TEXT("GetUpdatedComponent"),ServerRoot);
     }
+    UMoverComponent* ServerMover=Mode==3 && Server?Server->FindComponentByClass<UMoverComponent>():nullptr;
+    FVector SimIntent=FVector::ZeroVector;
+    const bool bIntentKnown=M && ReadMoverReturn<FStructProperty>(M,TEXT("GetMovementIntent"),SimIntent);
     const FVector ServerPos=ServerRoot ? ServerRoot->GetComponentLocation() : FVector::ZeroVector;
     const double Dt=Now-LastSampleTime;
     const bool bSpeed=bHasLastSample && LastRoot.Get()==Root && LastVisual.Get()==Visual && Dt>0.0001 && Dt<0.25;
@@ -657,7 +744,7 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
     const FString Rollbacks=M ? FString::FromInt(RollbackCount) : TEXT("NA");
     Status=FString::Printf(TEXT("XY cm/s: reported %s | root %s | visual %s | camera %s\nVisual offset %s cm | Server-now gap %s cm (NOT prediction error)\nCMC callbacks %s | Mover rollbacks %s"),*Reported,*RootSpeed,*VisualSpeed,*CameraSpeed,*Gap,*ServerGap,*Corrections,*Rollbacks);
     if (M && RollbackCount>0) Status+=FString::Printf(TEXT(" | frame %d -> %d"),LastRollbackFrom,LastRollbackTo);
-    if (bShowMarkers)
+    if (bShowMarkers && !bResearch)
     {
         UWorld* W=GetWorld();
         DrawDebugSphere(W,RootPos,22.f,12,FColor::Yellow,false,-1.f,0,2.f);
@@ -668,10 +755,242 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
     if (!bWriteFailed)
     {
         PendingRows+=FString::Printf(TEXT("%.6f,%d,%d,%d,%d,%s,"),Now-TelemetryStart,SegmentId,Mode,bBurst?1:0,BurstCount,bSpeed?*FString::Printf(TEXT("%.6f"),Dt):TEXT("NA"));
-        PendingRows+=VectorCSV(RootPos)+TEXT(",")+(Visual?VectorCSV(VisualPos):TEXT("NA,NA,NA"))+TEXT(",")+(bCamera?VectorCSV(CameraPos):TEXT("NA,NA,NA"))+TEXT(",")+(ServerRoot?VectorCSV(ServerPos):TEXT("NA,NA,NA"))+TEXT(",")+Reported+TEXT(",")+RootSpeed+TEXT(",")+VisualSpeed+TEXT(",")+CameraSpeed+TEXT(",")+Gap+TEXT(",")+ServerGap+TEXT(",")+Corrections+TEXT(",")+(Movement && Movement->GetDemoCorrectionCount()>CMCCounterBase?Number(Movement->GetDemoLastShift()):TEXT("NA"))+TEXT(",")+Rollbacks+TEXT(",")+(bAutoRun?FString::Printf(TEXT("%.6f,%s"),Now-AutoTrialStart,AutoDirection>0?TEXT("W"):AutoDirection<0?TEXT("S"):TEXT("REST")):TEXT("NA,NA"))+TEXT(",")+(bAutoRun?Number(AutoStartYaw):TEXT("NA"))+TEXT(",")+Number(Root->GetComponentRotation().Yaw)+TEXT(",")+(bCamera?Number(PC->PlayerCameraManager->GetCameraRotation().Yaw)+TEXT(",")+Number(PC->PlayerCameraManager->GetCameraRotation().Pitch):TEXT("NA,NA"))+TEXT("\n");
+        PendingRows+=VectorCSV(RootPos)+TEXT(",")+(Visual?VectorCSV(VisualPos):TEXT("NA,NA,NA"))+TEXT(",")+(bCamera?VectorCSV(CameraPos):TEXT("NA,NA,NA"))+TEXT(",")+(ServerRoot?VectorCSV(ServerPos):TEXT("NA,NA,NA"))+TEXT(",")+Reported+TEXT(",")+RootSpeed+TEXT(",")+VisualSpeed+TEXT(",")+CameraSpeed+TEXT(",")+Gap+TEXT(",")+ServerGap+TEXT(",")+Corrections+TEXT(",")+(Movement && Movement->GetDemoCorrectionCount()>CMCCounterBase?Number(Movement->GetDemoLastShift()):TEXT("NA"))+TEXT(",")+Rollbacks+TEXT(",")+(bAutoRun?FString::Printf(TEXT("%.6f,%s"),Now-AutoTrialStart,AutoDirection>0?TEXT("W"):AutoDirection<0?TEXT("S"):TEXT("REST")):TEXT("NA,NA"))+TEXT(",")+(bAutoRun?Number(AutoStartYaw):TEXT("NA"))+TEXT(",")+Number(Root->GetComponentRotation().Yaw)+TEXT(",")+(bCamera?Number(PC->PlayerCameraManager->GetCameraRotation().Yaw)+TEXT(",")+Number(PC->PlayerCameraManager->GetCameraRotation().Pitch):TEXT("NA,NA"));
+        PendingRows+=FString::Printf(TEXT(",%d,%s,%d,%s,%s,"),bResearch?ResearchTrial+1:0,bResearch?*ResearchCondition():TEXT("NA"),bResearchProfileApplied?1:0,*LastSimFrame(M),*LastSimFrame(ServerMover));
+        PendingRows+=(bVelocityKnown?VectorCSV(Velocity):TEXT("NA,NA,NA"))+TEXT(",")+(bIntentKnown?VectorCSV(SimIntent):TEXT("NA,NA,NA"));
+        if (bMatrix && bAutoRunningTrial)
+        {
+            const FVector Intent=bMatrixReleased?FVector::ZeroVector:FRotator(0.,AutoStartYaw+(bMatrixTurned?LocalRubberbandMatrixPlan::Select(ResearchTrial,bDiagnostic).Angle:0),0.).Vector();
+            PendingRows+=TEXT(",")+VectorCSV(Intent);
+        }
+        else PendingRows+=TEXT(",NA,NA,NA");
+        PendingRows+=TEXT("\n");
         if (Now-LastFlushTime>=1.0) FlushTelemetry();
     }
     if (bWriteFailed) Status+=TEXT("\nCSV write failed (check Saved directory)");
     LastRoot=Root; LastVisual=Visual; LastRootPosition=RootPos; LastVisualPosition=VisualPos; LastCameraPosition=CameraPos; bLastCamera=bCamera; LastSampleTime=Now; bHasLastSample=true;
+}
+FString ULocalRubberbandComparisonSubsystem::ResearchCondition() const
+{
+    const char* Name=bMatrix?LocalRubberbandMatrixPlan::Select(ResearchTrial,bDiagnostic).Name:LocalRubberbandResearchPlan::At(ResearchTrial).Name;
+    return FString(ANSI_TO_TCHAR(Name));
+}
+int32 ULocalRubberbandComparisonSubsystem::ResearchTotal() const
+{
+    return bDiagnostic?LocalRubberbandMatrixPlan::DiagnosticTotal:bMatrix?LocalRubberbandMatrixPlan::Total:LocalRubberbandResearchPlan::Total;
+}
+
+bool ULocalRubberbandComparisonSubsystem::BindMatrixTelemetry(APawn* Pawn)
+{
+    APawn* Server=FindComparisonServerPawn(Pawn);
+    MatrixClientMover=Pawn?Pawn->FindComponentByClass<UMoverComponent>():nullptr;
+    MatrixServerMover=Server?Server->FindComponentByClass<UMoverComponent>():nullptr;
+    if (!MatrixClientMover.IsValid() || !MatrixServerMover.IsValid()) return false;
+    MatrixClientMover->OnPostSimulationTick.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveMatrixClientTick);
+    MatrixServerMover->OnPostSimulationTick.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveMatrixServerTick);
+    if (bDiagnostic)
+    {
+        MatrixClientMover->OnPreSimulationTick.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagClientPre);
+        MatrixServerMover->OnPreSimulationTick.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagServerPre);
+        MatrixClientMover->OnPostFinalize.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagFinalize);
+        MatrixClientMover->OnPostSimulationRollback.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagRollback);
+    }
+    return true;
+}
+void ULocalRubberbandComparisonSubsystem::UnbindMatrixTelemetry()
+{
+    if (MatrixClientMover.IsValid()) MatrixClientMover->OnPostSimulationTick.RemoveDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveMatrixClientTick);
+    if (MatrixServerMover.IsValid()) MatrixServerMover->OnPostSimulationTick.RemoveDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveMatrixServerTick);
+    if (MatrixClientMover.IsValid())
+    {
+        MatrixClientMover->OnPreSimulationTick.RemoveDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagClientPre);
+        MatrixClientMover->OnPostFinalize.RemoveDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagFinalize);
+        MatrixClientMover->OnPostSimulationRollback.RemoveDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagRollback);
+    }
+    if (MatrixServerMover.IsValid()) MatrixServerMover->OnPreSimulationTick.RemoveDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagServerPre);
+    MatrixClientMover.Reset(); MatrixServerMover.Reset();
+}
+void ULocalRubberbandComparisonSubsystem::RecordMatrixTick(UMoverComponent* M,const FMoverTimeStep& Step,bool bServer)
+{
+    // NP game-thread path only. Record callback frame AND cache frame: do not assume the latter is already updated.
+    if (!IsInGameThread() || !bMatrix || !bAutoRunningTrial || !M || bWriteFailed) return;
+    if (bServer) ++MatrixServerTicks; else ++MatrixClientTicks;
+    if (bDiagnostic) RecordDiag(M,TEXT("post_sim"),&Step);
+    FMoverTimeStep Cache;
+    bool bCache=false;
+    if (UFunction* Fn=M->FindFunction(TEXT("GetLastTimeStep")))
+    {
+        auto* Ret=CastField<FStructProperty>(Fn->GetReturnProperty());
+        if (Fn->NumParms==1 && Ret && Ret->Struct==FMoverTimeStep::StaticStruct())
+        { FStructOnScope Params(Fn); M->ProcessEvent(Fn,Params.GetStructMemory()); Cache=*Ret->ContainerPtrToValuePtr<FMoverTimeStep>(Params.GetStructMemory()); bCache=true; }
+    }
+    FVector Input=FVector::ZeroVector, Velocity=FVector::ZeroVector;
+    bool bInput=false;
+    if (UFunction* Fn=M->FindFunction(TEXT("GetLastInputCmd")))
+    {
+        auto* Ret=CastField<FStructProperty>(Fn->GetReturnProperty());
+        if (Fn->NumParms==1 && Ret && Ret->Struct==FMoverInputCmdContext::StaticStruct())
+        {
+            FStructOnScope Params(Fn); M->ProcessEvent(Fn,Params.GetStructMemory());
+            const auto* Cmd=Ret->ContainerPtrToValuePtr<FMoverInputCmdContext>(Params.GetStructMemory());
+            if (const auto* Data=Cmd->InputCollection.FindDataByType<FCharacterDefaultInputs>()) { Input=Data->GetMoveInput(); bInput=true; }
+        }
+    }
+    const bool bV=ReadMoverReturn<FStructProperty>(M,TEXT("GetVelocity"),Velocity);
+    USceneComponent* Root=nullptr; ReadMoverReturn<FObjectPropertyBase>(M,TEXT("GetUpdatedComponent"),Root);
+    PendingSimRows+=FString::Printf(TEXT("%.6f,%d,%s,%s,%d,%.3f,%.3f,%d,%d,%s,%s,"),FPlatformTime::Seconds()-AutoRunStart,ResearchTrial+1,*ResearchCondition(),bServer?TEXT("server"):TEXT("client"),Step.ServerFrame,Step.BaseSimTimeMs,Step.StepMs,int32(Step.bIsResimulating),int32(Step.bIsFirstResimFrame),bCache?*FString::FromInt(Cache.ServerFrame):TEXT("NA"),bCache?*Number(Cache.BaseSimTimeMs):TEXT("NA"));
+    PendingSimRows+=(bInput?VectorCSV(Input):TEXT("NA,NA,NA"))+TEXT(",")+(Root?VectorCSV(Root->GetComponentLocation()):TEXT("NA,NA,NA"))+TEXT(",")+(bV?VectorCSV(Velocity):TEXT("NA,NA,NA"))+TEXT("\n");
+}
+
+bool ULocalRubberbandComparisonSubsystem::TickMatrixTrial(APlayerController* PC,APawn* P,double Now)
+{
+    using namespace LocalRubberbandMatrixPlan;
+    const auto& Plan=Select(ResearchTrial,bDiagnostic);
+    auto* MP=CastChecked<ALocalRubberbandMoverPawn>(P);
+    const double Elapsed=Now-AutoTrialStart;
+    const double Prev=AutoLastTick-AutoTrialStart;
+    AutoLastTick=Now;
+    const FVector Forward=FRotator(0.,AutoStartYaw,0.).Vector();
+    if (Prev<1.5 && Elapsed>=1.5 && FVector::DotProduct(P->GetActorLocation()-AutoStartPosition,Forward)<300.)
+    { EndAutoRun(false,TEXT("matrix_no_forward_or_wall")); return false; }
+    if (!bMatrixFaultStarted && Elapsed>=FaultStart)
+    {
+        if (Elapsed-FaultStart>.035 || !CleanDriver.IsValid() || bBurst) { EndAutoRun(false,TEXT("matrix_fault_schedule_missed")); return false; }
+        bMatrixFaultStarted=true; bResearchProfileApplied=true;
+        if (Plan.Seconds>0.)
+        {
+            BurstDriver=CleanDriver; OriginalSettings=CleanDriver->PacketSimulationSettings;
+            FPacketSimulationSettings Fault=OriginalSettings; Fault.PktLoss=Plan.TX; Fault.PktIncomingLoss=Plan.RX;
+            CleanDriver->SetPacketSimulationSettings(Fault);
+            bBurst=true; BurstEnd=Now+Plan.Seconds; ++BurstCount;
+            const auto& Actual=CleanDriver->PacketSimulationSettings;
+            if (Actual.PktLoss!=Plan.TX || Actual.PktIncomingLoss!=Plan.RX || !WriteAutoEvent(TEXT("burst_start"),*FString::Printf(TEXT("tx=%d_rx=%d_duration=%.3f"),Plan.TX,Plan.RX,Plan.Seconds),Now)) { EndAutoRun(false,TEXT("matrix_fault_apply_failed")); return false; }
+        }
+        else if (!WriteAutoEvent(TEXT("sham_start"),TEXT("no_loss"),Now)) { EndAutoRun(false,TEXT("matrix_event_failed")); return false; }
+    }
+    if (!bMatrixTurned && Elapsed>=TurnTime)
+    {
+        if (Elapsed-TurnTime>.035 || (Plan.Seconds>0. && !bBurst)) { EndAutoRun(false,TEXT("matrix_turn_schedule_missed")); return false; }
+        bMatrixTurned=true;
+        MP->SetResearchIntent(true,FRotator(0.,AutoStartYaw+Plan.Angle,0.).Vector());
+        if (!WriteAutoEvent(TEXT("turn"),*FString::Printf(TEXT("angle=%d"),Plan.Angle),Now)) { EndAutoRun(false,TEXT("matrix_event_failed")); return false; }
+    }
+    if (!bMatrixReleased && Elapsed>=ReleaseTime)
+    {
+        bMatrixReleased=true; MP->SetResearchIntent(true,FVector::ZeroVector);
+        if (!WriteAutoEvent(TEXT("release"),TEXT("zero_intent"),Now)) { EndAutoRun(false,TEXT("matrix_event_failed")); return false; }
+    }
+    if (Elapsed>=TrialSeconds)
+    {
+        MP->SetResearchIntent(false,FVector::ZeroVector); RestoreNetwork(); FlushTelemetry();
+        if (!bMatrixTurned || !bMatrixReleased || BurstCount!=(Plan.Seconds>0.?1:0) || MatrixClientTicks<100 || MatrixServerTicks<100 || AutoSampleCount<100 || bWriteFailed || !WriteAutoEvent(TEXT("trial_complete"),*FString::Printf(TEXT("samples=%d_client_ticks=%d_server_ticks=%d"),AutoSampleCount,MatrixClientTicks,MatrixServerTicks),Now))
+        { EndAutoRun(false,TEXT("matrix_trial_incomplete")); return false; }
+        if (ResearchTrial+1>=ResearchTotal()) EndAutoRun(true,bDiagnostic?TEXT("all_diagnostic_trials"):TEXT("all_matrix_trials"));
+        else { ++ResearchTrial; StartAutoTrial(PC,3,Now); }
+        return false;
+    }
+    return true;
+}
+#endif
+
+void ULocalRubberbandComparisonSubsystem::ObserveMatrixClientTick(const FMoverTimeStep& Step)
+{
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+    RecordMatrixTick(MatrixClientMover.Get(),Step,false);
+#endif
+}
+void ULocalRubberbandComparisonSubsystem::ObserveMatrixServerTick(const FMoverTimeStep& Step)
+{
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+    RecordMatrixTick(MatrixServerMover.Get(),Step,true);
+#endif
+}
+
+void ULocalRubberbandComparisonSubsystem::ObserveDiagClientPre(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd)
+{
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+    RecordDiag(MatrixClientMover.Get(),TEXT("pre_sim"),&Step,&Cmd);
+#endif
+}
+void ULocalRubberbandComparisonSubsystem::ObserveDiagServerPre(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd)
+{
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+    RecordDiag(MatrixServerMover.Get(),TEXT("pre_sim"),&Step,&Cmd);
+#endif
+}
+void ULocalRubberbandComparisonSubsystem::ObserveDiagFinalize(const FMoverSyncState& Sync,const FMoverAuxStateContext& Aux)
+{
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+    RecordDiag(MatrixClientMover.Get(),TEXT("finalize"),nullptr,nullptr,&Sync);
+#endif
+}
+void ULocalRubberbandComparisonSubsystem::ObserveDiagRollback(const FMoverTimeStep& Step,const FMoverTimeStep& Invalidated)
+{
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+    ++DiagRollbackSerial;
+    RecordDiag(MatrixClientMover.Get(),TEXT("rollback"),&Step,nullptr,nullptr,&Invalidated);
+#endif
+}
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+bool ULocalRubberbandComparisonSubsystem::CheckDiagSettings(APawn* Pawn,double Now)
+{
+    auto* Client=GetWorld()->GetSubsystem<UNetworkPredictionWorldManager>();
+    APawn* SP=FindComparisonServerPawn(Pawn);
+    auto* Server=SP?SP->GetWorld()->GetSubsystem<UNetworkPredictionWorldManager>():nullptr;
+    if (!Client || !Server) return false;
+    const auto& C=Client->GetSettings(); const auto& S=Server->GetSettings();
+    auto* Disable=IConsoleManager::Get().FindConsoleVariable(TEXT("np.DisableSmoothing"));
+    if (C.PreferredTickingPolicy!=ENetworkPredictionTickingPolicy::Fixed || S.PreferredTickingPolicy!=ENetworkPredictionTickingPolicy::Fixed || C.bEnableFixedTickSmoothing!=S.bEnableFixedTickSmoothing || (Disable&&Disable->GetInt()!=0) || (bDiagCamera&&!C.bEnableFixedTickSmoothing)) return false;
+    auto* M=Pawn->FindComponentByClass<UMoverComponent>();
+    USceneComponent* Root=nullptr; USceneComponent* Visual=nullptr;
+    if (!M || !ReadMoverReturn<FObjectPropertyBase>(M,TEXT("GetUpdatedComponent"),Root) || !ReadMoverReturn<FObjectPropertyBase>(M,TEXT("GetPrimaryVisualComponent"),Visual) || Root!=Pawn->GetRootComponent() || Visual!=Pawn->FindComponentByClass<USkeletalMeshComponent>() || M->SmoothingMode!=EMoverSmoothingMode::VisualComponentOffset) return false;
+    if (!CastChecked<ALocalRubberbandMoverPawn>(Pawn)->SetDiagnosticCameraFollow(bDiagCamera)) return false;
+    return WriteAutoEvent(TEXT("diag_settings"),*FString::Printf(TEXT("smooth=%d_camera=%s_client_rate=%d_server_rate=%d_send_count=%d_fault_limit=%d_disable_cvar=%d"),int(C.bEnableFixedTickSmoothing),bDiagCamera?TEXT("visual"):TEXT("root"),C.FixedTickFrameRate,S.FixedTickFrameRate,C.FixedTickInputSendCount,S.MaximumRemoteInputFaultLimit,Disable?Disable->GetInt():-1),Now);
+}
+void ULocalRubberbandComparisonSubsystem::ObserveDiagEndFrame()
+{
+    if (bDiagnostic && bAutoRun && bAutoRunningTrial) RecordDiag(MatrixClientMover.Get(),TEXT("end_frame"));
+}
+void ULocalRubberbandComparisonSubsystem::RecordDiag(UMoverComponent* M,const TCHAR* Phase,const FMoverTimeStep* Step,const FMoverInputCmdContext* Cmd,const FMoverSyncState* Sync,const FMoverTimeStep* Invalidated)
+{
+    if (!IsInGameThread() || !bDiagnostic || !bAutoRun || !bAutoRunningTrial || bWriteFailed || !M || !M->GetOwner()) return;
+    auto* NP=M->GetWorld()->GetSubsystem<UNetworkPredictionWorldManager>();
+    const bool bServer=M==MatrixServerMover.Get();
+    const auto* Disable=IConsoleManager::Get().FindConsoleVariable(TEXT("np.DisableSmoothing"));
+    FMoverTimeStep Cache; bool bCache=false;
+    if (UFunction* Fn=M->FindFunction(TEXT("GetLastTimeStep")))
+    {
+        auto* Ret=CastField<FStructProperty>(Fn->GetReturnProperty());
+        if (Fn->NumParms==1 && Ret && Ret->Struct==FMoverTimeStep::StaticStruct())
+        { FStructOnScope Params(Fn); M->ProcessEvent(Fn,Params.GetStructMemory()); Cache=*Ret->ContainerPtrToValuePtr<FMoverTimeStep>(Params.GetStructMemory()); bCache=true; }
+    }
+    USceneComponent* Root=nullptr; USceneComponent* Visual=nullptr;
+    ReadMoverReturn<FObjectPropertyBase>(M,TEXT("GetUpdatedComponent"),Root);
+    ReadMoverReturn<FObjectPropertyBase>(M,TEXT("GetPrimaryVisualComponent"),Visual);
+    const auto* PC=bServer?nullptr:AutoController.Get();
+    const auto* Input=Cmd?Cmd->InputCollection.FindDataByType<FCharacterDefaultInputs>():nullptr;
+    const auto* State=Sync?Sync->SyncStateCollection.FindDataByType<FMoverDefaultSyncState>():nullptr;
+    PendingDiagRows+=FString::Printf(TEXT("%.6f,%d,%s,%d,%llu,%s,%s,"),FPlatformTime::Seconds()-AutoRunStart,ResearchTrial+1,*ResearchCondition(),++DiagSequence,static_cast<unsigned long long>(GFrameCounter),Phase,bServer?TEXT("server"):TEXT("client"));
+    PendingDiagRows+=Step?FString::Printf(TEXT("%d,%.3f,%.3f,%d,%d,"),Step->ServerFrame,Step->BaseSimTimeMs,Step->StepMs,int(Step->bIsResimulating),int(Step->bIsFirstResimFrame)):TEXT("NA,NA,NA,NA,NA,");
+    PendingDiagRows+=(Invalidated?FString::FromInt(Invalidated->ServerFrame):TEXT("NA"))+FString::Printf(TEXT(",%d,"),bServer?0:DiagRollbackSerial);
+    if (NP) { const auto& F=NP->GetFixedTickState(); PendingDiagRows+=FString::Printf(TEXT("%d,%d,%d,%d,"),F.PendingFrame,F.Offset,F.FixedStepMS,int(NP->GetSettings().bEnableFixedTickSmoothing)); }
+    else PendingDiagRows+=TEXT("NA,NA,NA,NA,");
+    PendingDiagRows+=FString::Printf(TEXT("%d,"),Disable?Disable->GetInt():-1);
+    PendingDiagRows+=bCache?FString::Printf(TEXT("%d,%.3f,"),Cache.ServerFrame,Cache.BaseSimTimeMs):TEXT("NA,NA,");
+    PendingDiagRows+=(Input?VectorCSV(Input->GetMoveInput()):TEXT("NA,NA,NA"))+TEXT(",")+(Root?VectorCSV(Root->GetComponentLocation()):TEXT("NA,NA,NA"))+TEXT(",")+(Visual?VectorCSV(Visual->GetComponentLocation()):TEXT("NA,NA,NA"))+TEXT(",")+(PC&&PC->PlayerCameraManager?VectorCSV(PC->PlayerCameraManager->GetCameraLocation()):TEXT("NA,NA,NA"))+TEXT(",")+(State?VectorCSV(State->GetLocation_WorldSpace())+TEXT(",")+VectorCSV(State->GetVelocity_WorldSpace()):TEXT("NA,NA,NA,NA,NA,NA"));
+    // Read presentation and pending snapshots only at frame-output stages, never write them.
+    // Query through the native virtual interface to avoid calling non-exported MinimalAPI methods directly.
+    IMoverBackendLiaisonInterface* Liaison=M->GetOwner()->FindComponentByClass<UMoverNetworkPredictionLiaisonComponent>();
+    FMoverSyncState Pending,Presentation,Previous;
+    const bool bOutput=!bServer && (FCString::Strcmp(Phase,TEXT("end_frame"))==0 || FCString::Strcmp(Phase,TEXT("post_actor"))==0 || FCString::Strcmp(Phase,TEXT("finalize"))==0);
+    const auto ReadPosition=[](const FMoverSyncState& S,bool bValid)
+    {
+        const auto* D=bValid?S.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>():nullptr;
+        return D?VectorCSV(D->GetLocation_WorldSpace()):FString(TEXT("NA,NA,NA"));
+    };
+    const bool bPending=bOutput&&Liaison&&Liaison->ReadPendingSyncState(Pending);
+    const bool bPresentation=bOutput&&Liaison&&Liaison->ReadPresentationSyncState(Presentation);
+    const bool bPrevious=bOutput&&Liaison&&Liaison->ReadPrevPresentationSyncState(Previous);
+    PendingDiagRows+=TEXT(",")+ReadPosition(Pending,bPending)+TEXT(",")+ReadPosition(Presentation,bPresentation)+TEXT(",")+ReadPosition(Previous,bPrevious)+TEXT("\n");
 }
 #endif

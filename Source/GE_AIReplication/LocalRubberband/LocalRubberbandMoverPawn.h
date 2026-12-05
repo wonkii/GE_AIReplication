@@ -26,6 +26,9 @@ public:
     virtual void ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& InputCmdResult) override;
     virtual FVector GetVelocity() const override;
     virtual void Tick(float DeltaSeconds) override;
+    // Local input producer only; never sets server inputs or transforms.
+    void SetResearchIntent(bool bEnabled, const FVector& Intent) { bResearchIntent=bEnabled; ResearchIntent=Intent; }
+    bool SetDiagnosticCameraFollow(bool bFollow);
     bool IsComparisonReady() const { return bReady; }
     const UCommonLegacyMovementSettings* GetComparisonSettings() const { return Settings; }
 private:
@@ -44,6 +47,8 @@ private:
 UPROPERTY(Transient) TObjectPtr<UInputAction> LookAction;
 UPROPERTY(Transient) TObjectPtr<UInputAction> MouseLookAction;
 UPROPERTY(Transient) TObjectPtr<UInputAction> JumpAction;
+    bool bResearchIntent=false;
+    FVector ResearchIntent=FVector::ZeroVector;
     FVector2D MoveAxes=FVector2D::ZeroVector;
     bool bSpeedAxisX=false;
     bool bJumpHeld=false, bJumpEdge=false, bReady=false;
