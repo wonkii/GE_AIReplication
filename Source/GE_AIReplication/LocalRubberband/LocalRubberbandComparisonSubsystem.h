@@ -43,6 +43,25 @@ private:
     void ObserveDiagRollback(const FMoverTimeStep& Step, const FMoverTimeStep& Invalidated);
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
     void RestoreNetwork();
+    // 0=manual, 1=preflight, 2=baseline, 3=between, 4=matrix, 5=terminal.
+    int32 SuiteStage=0;
+    double SuiteWaitStart=0., SuiteReadySince=0.;
+    FString SuitePath;
+    int32 SuiteTrialSamples=0, SuiteTrialValid=0;
+    double SuiteTrialPeak=0., SuiteTrialDtSum=0.;
+    TArray<double> SuitePeaks[6], SuiteDts[6];
+    TArray<int32> SuiteRollbacks[6];
+    bool TickSuite(APlayerController* PC, APawn* Pawn, double Now);
+    TMap<FString,TArray<double>> SuiteMatrixPeaks;
+    bool RecordSuiteTrial();
+    bool WriteSuiteSummary();
+    bool PassSuiteBaseline();
+    void FinishSuite(bool bSuccess, const TCHAR* Reason);
+    bool SuiteSettingsValid() const;
+
+    bool bRavsRun=false, bPrevL=false;
+    int32 RavsMode() const;
+    int32 MatrixIndex() const;
     bool bDiagnostic=false, bDiagCamera=false, bPrevH=false, bPrevG=false;
     FString PendingDiagRows;
     int32 DiagSequence=0, DiagRollbackSerial=0;

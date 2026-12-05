@@ -1,5 +1,7 @@
 #include "LocalRubberbandMoverPawn.h"
 #include "LocalRubberbandCharacter.h"
+#include "Mitigation/RollbackAdaptiveSmoothingComponent.h"
+#include "Components/SceneComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -67,8 +69,13 @@ ALocalRubberbandMoverPawn::ALocalRubberbandMoverPawn()
     Capsule->InitCapsuleSize(42.f,96.f);
     Capsule->SetCollisionProfileName(TEXT("Pawn"));
     RootComponent=Capsule;
+    NativeVisualAnchor=CreateDefaultSubobject<USceneComponent>(TEXT("NativeVisualAnchor"));
+    NativeVisualAnchor->SetupAttachment(Capsule);
+    MitigationVisualAnchor=CreateDefaultSubobject<USceneComponent>(TEXT("MitigationVisualAnchor"));
+    MitigationVisualAnchor->SetupAttachment(NativeVisualAnchor);
+    RavsComponent=CreateDefaultSubobject<URollbackAdaptiveSmoothingComponent>(TEXT("Ravs"));
     Mesh=CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("Mesh"));
-    Mesh->SetupAttachment(Capsule);
+    Mesh->SetupAttachment(MitigationVisualAnchor);
     Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     CameraBoom=CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
     CameraBoom->SetupAttachment(Capsule);
@@ -103,7 +110,8 @@ void ALocalRubberbandMoverPawn::PostInitializeComponents()
     Capsule->SetCapsuleSize(RC->GetUnscaledCapsuleRadius(),RC->GetUnscaledCapsuleHalfHeight());
     Capsule->SetCollisionProfileName(RC->GetCollisionProfileName());
     Mesh->SetSkeletalMesh(RM->GetSkeletalMeshAsset());
-    Mesh->SetRelativeTransform(RM->GetRelativeTransform());
+    NativeVisualAnchor->SetRelativeTransform(RM->GetRelativeTransform());
+    Mesh->SetRelativeTransform(FTransform::Identity);
     for (int32 I=0;I<RM->GetNumMaterials();++I) Mesh->SetMaterial(I,RM->GetMaterial(I));
     CameraBoom->SetRelativeTransform(RB->GetRelativeTransform());
     CameraBoom->TargetArmLength=RB->TargetArmLength;
@@ -120,15 +128,16 @@ void ALocalRubberbandMoverPawn::PostInitializeComponents()
     auto* Blend=LoadObject<UBlendSpace>(nullptr,TEXT("/Game/Characters/Mannequins/Anims/Unarmed/BS_Idle_Walk_Run.BS_Idle_Walk_Run"));
     if (Blend) { bSpeedAxisX=Blend->GetBlendParameter(0).DisplayName.Equals(TEXT("Speed"),ESearchCase::IgnoreCase); Mesh->PlayAnimation(Blend,true); }
     const bool bRoot=CallComponentSetter(Mover,TEXT("SetUpdatedComponent"),Capsule);
-    const bool bVisual=CallComponentSetter(Mover,TEXT("SetPrimaryVisualComponent"),Mesh);
+    const bool bVisual=CallComponentSetter(Mover,TEXT("SetPrimaryVisualComponent"),NativeVisualAnchor);
     // SetPrimaryVisualComponent may cache the base transform; explicitly set it after copying the mesh offset.
     if (UFunction* Fn=Mover->FindFunction(TEXT("SetBaseVisualComponentTransform")))
     {
         FStructOnScope Params(Fn);
         for (TFieldIterator<FStructProperty> It(Fn);It;++It)
             if (It->HasAnyPropertyFlags(CPF_Parm) && It->Struct==TBaseStructure<FTransform>::Get())
-            { *It->ContainerPtrToValuePtr<FTransform>(Params.GetStructMemory())=Mesh->GetRelativeTransform(); Mover->ProcessEvent(Fn,Params.GetStructMemory()); break; }
+            { *It->ContainerPtrToValuePtr<FTransform>(Params.GetStructMemory())=NativeVisualAnchor->GetRelativeTransform(); Mover->ProcessEvent(Fn,Params.GetStructMemory()); break; }
     }
+    CameraBoom->AddTickPrerequisiteComponent(RavsComponent);
     Settings=FindLegacySettings(Mover);
     if (!Settings || Settings->HasAnyFlags(RF_ClassDefaultObject|RF_ArchetypeObject) || !Settings->IsIn(Mover))
     { UE_LOG(LogTemp,Error,TEXT("[LRB Parity] Instance movement settings unavailable")); return; }
@@ -165,6 +174,7 @@ void ALocalRubberbandMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMo
     const FRotator Control=bLocal?GetController()->GetControlRotation():FRotator::ZeroRotator;
     const FRotationMatrix Yaw(FRotator(0.f,Control.Yaw,0.f));
     const FVector Intent=bLocal&&bResearchIntent&&GetLocalRole()==ROLE_AutonomousProxy?ResearchIntent:bLocal?(Yaw.GetUnitAxis(EAxis::X)*MoveAxes.Y+Yaw.GetUnitAxis(EAxis::Y)*MoveAxes.X).GetClampedToMaxSize(1.f):FVector::ZeroVector;
+    if(bLocal) RavsComponent->SetIntent(Intent);
     Input.ControlRotation=Control;
     Input.SetMoveInput(EMoveInputType::DirectionalIntent,Intent);
     Input.OrientationIntent=Intent.GetSafeNormal();
@@ -201,3 +211,11 @@ bool ALocalRubberbandMoverPawn::SetDiagnosticCameraFollow(bool bFollow)
     if (CameraBoom->GetAttachParent()==Parent) return true;
     return CameraBoom->AttachToComponent(Parent,FAttachmentTransformRules::KeepWorldTransform);
 }
+
+void ALocalRubberbandMoverPawn::ConfigureRavs(int32 Mode)
+{
+    if(IsLocallyControlled() && GetLocalRole()==ROLE_AutonomousProxy) RavsComponent->Configure(Mover,NativeVisualAnchor,MitigationVisualAnchor,Capsule,Mode);
+}
+
+URollbackAdaptiveSmoothingComponent* ALocalRubberbandMoverPawn::GetRavs() const { return RavsComponent.Get(); }
+USceneComponent* ALocalRubberbandMoverPawn::GetNativeVisualAnchor() const { return NativeVisualAnchor.Get(); }

@@ -6,6 +6,8 @@
 #include "LocalRubberbandMoverPawn.generated.h"
 
 class UCapsuleComponent;
+class USceneComponent;
+class URollbackAdaptiveSmoothingComponent;
 class USkeletalMeshComponent;
 class USpringArmComponent;
 class UCameraComponent;
@@ -28,6 +30,9 @@ public:
     virtual void Tick(float DeltaSeconds) override;
     // Local input producer only; never sets server inputs or transforms.
     void SetResearchIntent(bool bEnabled, const FVector& Intent) { bResearchIntent=bEnabled; ResearchIntent=Intent; }
+    void ConfigureRavs(int32 Mode);
+    URollbackAdaptiveSmoothingComponent* GetRavs() const;
+    USceneComponent* GetNativeVisualAnchor() const;
     bool SetDiagnosticCameraFollow(bool bFollow);
     bool IsComparisonReady() const { return bReady; }
     const UCommonLegacyMovementSettings* GetComparisonSettings() const { return Settings; }
@@ -38,6 +43,9 @@ private:
     void JumpPressed(const FInputActionValue& Value);
     void JumpReleased(const FInputActionValue& Value);
     UPROPERTY(VisibleAnywhere) TObjectPtr<UCapsuleComponent> Capsule;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USceneComponent> NativeVisualAnchor;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USceneComponent> MitigationVisualAnchor;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<URollbackAdaptiveSmoothingComponent> RavsComponent;
     UPROPERTY(VisibleAnywhere) TObjectPtr<USkeletalMeshComponent> Mesh;
     UPROPERTY(VisibleAnywhere) TObjectPtr<USpringArmComponent> CameraBoom;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> FollowCamera;
