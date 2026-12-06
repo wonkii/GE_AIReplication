@@ -215,6 +215,51 @@ bool ALocalRubberbandMoverPawn::SetDiagnosticCameraFollow(bool bFollow)
     return CameraBoom->AttachToComponent(Parent,FAttachmentTransformRules::KeepWorldTransform);
 }
 
+bool ALocalRubberbandMoverPawn::SetDemoCameraPreset(int32 Preset)
+{
+    if (!CameraBoom || !FollowCamera || Preset<0 || Preset>3) return false;
+    if (Preset!=0 && (!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy)) return false;
+    if (Preset==DemoCameraPreset) return true;
+    auto& B=DemoCameraBackup;
+    if (DemoCameraPreset==0)
+    {
+        B.ArmTransform=CameraBoom->GetRelativeTransform();
+        B.CameraTransform=FollowCamera->GetRelativeTransform();
+        B.SocketOffset=CameraBoom->SocketOffset; B.TargetOffset=CameraBoom->TargetOffset;
+        B.ArmLength=CameraBoom->TargetArmLength; B.FOV=FollowCamera->FieldOfView;
+        B.bArmControl=CameraBoom->bUsePawnControlRotation; B.bCameraControl=FollowCamera->bUsePawnControlRotation;
+        B.bPitch=CameraBoom->bInheritPitch; B.bYaw=CameraBoom->bInheritYaw; B.bRoll=CameraBoom->bInheritRoll;
+    }
+    if (Preset==0)
+    {
+        CameraBoom->SetRelativeTransform(B.ArmTransform);
+        FollowCamera->SetRelativeTransform(B.CameraTransform);
+        CameraBoom->SocketOffset=B.SocketOffset; CameraBoom->TargetOffset=B.TargetOffset;
+        CameraBoom->TargetArmLength=B.ArmLength; FollowCamera->SetFieldOfView(B.FOV);
+        CameraBoom->bUsePawnControlRotation=B.bArmControl; FollowCamera->bUsePawnControlRotation=B.bCameraControl;
+        CameraBoom->bInheritPitch=B.bPitch; CameraBoom->bInheritYaw=B.bYaw; CameraBoom->bInheritRoll=B.bRoll;
+    }
+    else
+    {
+        constexpr float ArmLengths[]={700.f,1100.f,1700.f};
+        // UE pitch is measured from horizontal: -72.5 = 17.5 degrees from down.
+        // Keep control yaw for camera-relative WASD, but do not inherit controller pitch/roll.
+        CameraBoom->bUsePawnControlRotation=true;
+        CameraBoom->bInheritPitch=false; CameraBoom->bInheritYaw=true; CameraBoom->bInheritRoll=false;
+        CameraBoom->SetRelativeRotation(FRotator(-72.5f,0.f,0.f));
+        CameraBoom->TargetArmLength=ArmLengths[Preset-1];
+        CameraBoom->SocketOffset=FVector::ZeroVector; CameraBoom->TargetOffset=FVector::ZeroVector;
+        FollowCamera->bUsePawnControlRotation=false;
+        FollowCamera->SetRelativeTransform(FTransform::Identity);
+        FollowCamera->SetFieldOfView(65.f);
+    }
+    DemoCameraPreset=Preset;
+    // A deliberate lens/arm change is not a rollback. Do not carry camera recovery across it.
+    CameraRavs.reset(); CameraRavsFrame=~uint64(0);
+    bRavsCameraSample=bRavsCameraBlocked=bRavsCameraEligible=false;
+    return true;
+}
+
 void ALocalRubberbandMoverPawn::ConfigureRavs(int32 Mode)
 {
     if(IsLocallyControlled() && GetLocalRole()==ROLE_AutonomousProxy) { CameraRavs.s=RavsCamera::forMode(Mode); CameraRavs.reset(); CameraRavsFrame=~uint64(0); bRavsCameraBlocked=bRavsCameraSample=bRavsCameraEligible=false; RavsComponent->Configure(Mover,NativeVisualAnchor,MitigationVisualAnchor,Capsule,Mode); }

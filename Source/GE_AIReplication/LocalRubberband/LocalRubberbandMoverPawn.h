@@ -43,6 +43,8 @@ public:
     URollbackAdaptiveSmoothingComponent* GetRavs() const;
     USceneComponent* GetNativeVisualAnchor() const;
     bool SetDiagnosticCameraFollow(bool bFollow);
+    // Manual demo only: 0 restores the exact original camera, 1/2/3 = near/mid/far.
+    bool SetDemoCameraPreset(int32 Preset);
     bool IsComparisonReady() const { return bReady; }
     const UCommonLegacyMovementSettings* GetComparisonSettings() const { return Settings; }
 private:
@@ -64,6 +66,14 @@ private:
 UPROPERTY(Transient) TObjectPtr<UInputAction> LookAction;
 UPROPERTY(Transient) TObjectPtr<UInputAction> MouseLookAction;
 UPROPERTY(Transient) TObjectPtr<UInputAction> JumpAction;
+    struct FDemoCameraBackup
+    {
+        FTransform ArmTransform, CameraTransform;
+        FVector SocketOffset, TargetOffset;
+        float ArmLength=0.f, FOV=0.f;
+        bool bArmControl=false, bCameraControl=false, bPitch=false, bYaw=false, bRoll=false;
+    } DemoCameraBackup;
+    int32 DemoCameraPreset=0;
     RavsCamera::Core CameraRavs;
     FVector RavsBaseCamera=FVector::ZeroVector;
     uint64 CameraRavsFrame=~uint64(0), RavsBaseCameraFrame=0;

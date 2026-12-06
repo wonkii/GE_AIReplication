@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "Math/RandomStream.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Engine/NetDriver.h"
 #include "MoverTypes.h"
@@ -79,6 +80,12 @@ private:
     // Interactive presentation lab, independent of the scripted runner.
     bool TickDemoBootstrap(APlayerController* PC, double Now);
     bool ApplyManualRavs(APawn* Pawn, int32 Mode, double Now);
+    void TickSimpleDemo(APlayerController* PC, double Now);
+    void ScheduleDemoDecision(double Now);
+    FRandomStream DemoRandom, DemoTimingRandom;
+    int32 DemoSeed=0, DemoDecision=0, DemoRequestedMode=14, DemoRequestedCamera=2;
+    double DemoScheduledDelay=0.;
+    bool bDemoRandomReady=false, bDemoLastDecisionLoss=false, bPrevQ=false, bPrevE=false;
     bool CanChangeManualMode(APawn* Pawn) const;
     void StopManualRavs();
     bool bManualRavs=false, bManualModePending=false;
@@ -89,6 +96,14 @@ private:
     FString PendingManualRows, LastManualControlState;
     TWeakObjectPtr<APawn> ManualRavsPawn;
     void RecordManualControls(double Now);
+    void ResetDemoTrails();
+    void DrawDemoPresentation(APawn* Pawn, USceneComponent* Root, USceneComponent* Visual,
+        const FTransform& Base, bool bBaseKnown, APawn* Server, USceneComponent* ServerRoot, double Now, FString& Status);
+    struct FDemoTrailPoint { double Time; FVector Position; };
+    TArray<FDemoTrailPoint> DemoTrails[4]; // server, root, native, display
+    TWeakObjectPtr<APawn> DemoTrailServer;
+    int32 DemoCameraPreset=2;
+    bool bDemoOverlay=true, bDemoTrails=true, bPrevC=false, bPrevB=false, bPrevX=false;
     bool StartAutoRun(APlayerController* PC, double Now, bool bCleanOnly, bool bResearchOnly=false, bool bMatrixOnly=false, bool bDiagOnly=false, bool bFollowVisual=false);
     bool StartAutoTrial(APlayerController* PC, int32 Mode, double Now);
     bool TickAutoRun(APlayerController* PC, APawn* Pawn, double Now);

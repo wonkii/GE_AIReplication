@@ -33,6 +33,7 @@
 #include "MoverComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "DrawDebugHelpers.h"
 #include "Misc/Paths.h"
@@ -188,9 +189,16 @@ namespace
     FAutoConsoleCommand CameraMicroCommand(TEXT("Ravs.RunCameraMicro"),TEXT("R10/R12 camera comparison, 24 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsCameraMicro));
     FAutoConsoleCommand CameraConfirmCommand(TEXT("Ravs.RunCameraConfirm"),TEXT("R0/R10/R12 camera confirmation, 54 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsCameraConfirm));
     void StartRavsDemo() { StartRavsSession(true); }
-    FAutoConsoleCommand DemoStartCommand(TEXT("Ravs.PlayDemo"),TEXT("Open comparison map and launch manual RAVS R14 in one-process client PIE."),FConsoleCommandDelegate::CreateStatic(&StartRavsDemo));
+    FAutoConsoleCommand DemoStartCommand(TEXT("Ravs.PlayDemo"),TEXT("Launch R0/R13/R14 demo with automatic random loss in one-process client PIE."),FConsoleCommandDelegate::CreateStatic(&StartRavsDemo));
     constexpr double ManualLossSeconds[]={.1,.25,.5,1.,1.2,1.5};
     constexpr int32 ManualLossCount=UE_ARRAY_COUNT(ManualLossSeconds);
+    constexpr int32 DemoModes[]={0,13,14};
+    TAutoConsoleVariable<int32> CVarDemoSeed(TEXT("ravs.Demo.Seed"),-1,
+        TEXT("Demo RNG seed (-1: new random seed per PIE). Set before Ravs.PlayDemo."));
+    TAutoConsoleVariable<float> CVarDemoTrailSeconds(TEXT("ravs.Demo.TrailSeconds"),3.f,
+        TEXT("Demo trail history in seconds (clamped to 0.25..10)."));
+    float DemoTrailSeconds() { return FMath::Clamp(CVarDemoTrailSeconds.GetValueOnGameThread(),.25f,10.f); }
+    const TCHAR* DemoModeName(int32 Mode) { return Mode==13?TEXT("Quintic Recovery"):Mode==14?TEXT("Motion-Aware Recovery"):TEXT("Baseline"); }
     const TCHAR* ManualLossName(int32 Direction) { return Direction==0?TEXT("TX"):Direction==1?TEXT("RX"):TEXT("BOTH"); }
     FAutoConsoleCommand SuiteStartCommand(TEXT("Ravs.RunSuite"),TEXT("Open comparison map and run guarded baseline + RAVS matrix in PIE."),FConsoleCommandDelegate::CreateStatic(&StartRavsSuite));
 
@@ -295,6 +303,9 @@ bool ULocalRubberbandComparisonSubsystem::ApplyManualRavs(APawn* Pawn,int32 Mode
     auto* M=MP->FindComponentByClass<UMoverComponent>();
     if (!M || M->SmoothingMode!=EMoverSmoothingMode::VisualComponentOffset) { Notice=TEXT("Manual RAVS requires Mover VisualComponentOffset"); return false; }
     if (!MP->SetDiagnosticCameraFollow(true)) { Notice=TEXT("Manual RAVS camera attach failed"); return false; }
+    if (auto* Previous=Cast<ALocalRubberbandMoverPawn>(ManualRavsPawn.Get()); Previous && Previous!=MP)
+        Previous->SetDemoCameraPreset(0);
+    if (!MP->SetDemoCameraPreset(DemoCameraPreset)) { Notice=TEXT("Manual demo camera preset failed"); return false; }
     if (!bManualRavs)
     {
         FlushTelemetry(); ResetTelemetry(); TelemetryPath.Reset(); PendingRows.Reset(); PendingEvents.Reset(); PendingManualRows.Reset(); LastManualControlState.Reset(); bWriteFailed=false; SegmentId=0;
@@ -311,12 +322,120 @@ bool ULocalRubberbandComparisonSubsystem::ApplyManualRavs(APawn* Pawn,int32 Mode
     return true;
 }
 
+void ULocalRubberbandComparisonSubsystem::ScheduleDemoDecision(double Now)
+{
+    DemoScheduledDelay=DemoTimingRandom.FRandRange(3.f,7.f);
+    NextBurst=Now+DemoScheduledDelay;
+}
+
+void ULocalRubberbandComparisonSubsystem::TickSimpleDemo(APlayerController* PC,double Now)
+{
+    // Only reached by Ravs.PlayDemo, never by the scripted experiment or legacy lab.
+    APawn* P=PC?PC->GetPawn():nullptr;
+    auto* MP=Cast<ALocalRubberbandMoverPawn>(P);
+    if (!PC || !PC->IsLocalController() || !MP || !MP->IsLocallyControlled() ||
+        MP->GetLocalRole()!=ROLE_AutonomousProxy || !MP->IsComparisonReady() || !HasNP(MP) || !GetWorld()->GetNetDriver())
+    {
+        RestoreNetwork();
+        if (bTelemetryActive) ResetTelemetry();
+        if (GEngine) GEngine->AddOnScreenDebugMessage(912341,.25f,FColor::Yellow,TEXT("RAVS Demo: waiting for client pawn / network"));
+        return;
+    }
+    if (!bDemoRandomReady)
+    {
+        const int32 Configured=CVarDemoSeed.GetValueOnGameThread();
+        DemoSeed=Configured==-1?static_cast<int32>(GetTypeHash(FGuid::NewGuid()) & 0x7fffffffU):Configured;
+        DemoRandom.Initialize(DemoSeed);
+        DemoTimingRandom.Initialize(DemoSeed ^ 0x5a17c3e9);
+        DemoRequestedMode=ManualMode; DemoRequestedCamera=DemoCameraPreset;
+        bDemoRandomReady=true; bAuto=true; bDemoOverlay=true; bDemoTrails=true;
+        ScheduleDemoDecision(Now);
+        UE_LOG(LogTemp,Display,TEXT("[RAVS Demo] seed=%d; decision delay 3..7s; loss chance 0.70; TX/RX/BOTH; 100..1500ms"),DemoSeed);
+    }
+    if (ManualRavsPawn.Get()!=P)
+    {
+        RestoreNetwork();
+        if (!ApplyManualRavs(P,ManualMode,Now))
+        {
+            bTelemetryActive=false;
+            if (GEngine) GEngine->AddOnScreenDebugMessage(912341,.25f,FColor::Yellow,TEXT("RAVS Demo: waiting for Mover setup"));
+            return;
+        }
+        ScheduleDemoDecision(Now);
+    }
+    const bool bQ=Pressed(PC,EKeys::Q,bPrevQ), bE=Pressed(PC,EKeys::E,bPrevE);
+    const bool bC=Pressed(PC,EKeys::C,bPrevC);
+    if (bQ!=bE)
+    {
+        const int32 Index=DemoRequestedMode==0?0:DemoRequestedMode==13?1:2;
+        DemoRequestedMode=DemoModes[(Index+(bE?1:2))%3];
+    }
+    if (bC) DemoRequestedCamera=DemoRequestedCamera%3+1;
+    const bool bMoving=PC->IsInputKeyDown(EKeys::W)||PC->IsInputKeyDown(EKeys::A)||PC->IsInputKeyDown(EKeys::S)||PC->IsInputKeyDown(EKeys::D);
+    if (DemoRequestedMode!=ManualMode && CanChangeManualMode(P))
+    {
+        const int32 PreviousBurstCount=BurstCount;
+        if (ApplyManualRavs(P,DemoRequestedMode,Now))
+        {
+            BurstCount=PreviousBurstCount; // session-wide count; segment identifies mode change
+            // ApplyManualRavs resets telemetry and trail history, not pawn position.
+            ScheduleDemoDecision(Now);
+        }
+        else DemoRequestedMode=ManualMode;
+    }
+    if (DemoRequestedCamera!=DemoCameraPreset && !bMoving && CanChangeManualMode(P))
+    {
+        if (MP->SetDemoCameraPreset(DemoRequestedCamera))
+        {
+            DemoCameraPreset=DemoRequestedCamera; bHasLastSample=false;
+            ScheduleDemoDecision(Now);
+        }
+        else DemoRequestedCamera=DemoCameraPreset;
+    }
+    bTelemetryActive=true;
+    // Wait for active motion and recovery; pending user changes take priority over new faults.
+    if (bAuto && !bBurst && DemoRequestedMode==ManualMode && DemoRequestedCamera==DemoCameraPreset &&
+        bMoving && Now>=NextBurst && CanChangeManualMode(P))
+    {
+        ++DemoDecision;
+        bDemoLastDecisionLoss=DemoRandom.FRand()<.70f;
+        if (bDemoLastDecisionLoss)
+        {
+            ManualLossDirection=DemoRandom.RandRange(0,2);
+            ManualLossIndex=DemoRandom.RandRange(0,ManualLossCount-1);
+            StartBurst();
+            if (!bBurst)
+            { bAuto=false; UE_LOG(LogTemp,Error,TEXT("[RAVS Demo] Random loss failed; injection disabled until restart.")); }
+        }
+        else ScheduleDemoDecision(Now);
+        UE_LOG(LogTemp,Display,TEXT("[RAVS Demo] seed=%d decision=%d R%d result=%s direction=%s duration_ms=%d"),
+            DemoSeed,DemoDecision,ManualMode,bDemoLastDecisionLoss?(bBurst?TEXT("LOSS"):TEXT("FAILED")):TEXT("SKIP"),
+            bDemoLastDecisionLoss?ManualLossName(ManualLossDirection):TEXT("NA"),bDemoLastDecisionLoss?FMath::RoundToInt(1000.*ManualLossSeconds[ManualLossIndex]):0);
+    }
+    if (!GEngine) return;
+    const auto* Driver=GetWorld()->GetNetDriver();
+    const int32 TX=Driver->PacketSimulationSettings.PktLoss, RX=Driver->PacketSimulationSettings.PktIncomingLoss;
+    FString Network;
+    if (!bAuto) Network=TEXT("Auto loss stopped - check Output Log");
+    else if (bBurst) Network=FString::Printf(TEXT("%s Loss | %d ms"),ManualLossName(ManualLossDirection),FMath::RoundToInt(1000.*ManualLossSeconds[ManualLossIndex]));
+    else if (TX||RX) Network=FString::Printf(TEXT("External loss | TX %d%% RX %d%%"),TX,RX);
+    else Network=TEXT("Network: Normal");
+    FString Status=FString::Printf(TEXT("R%d | %s\n%s | Camera %s\nWASD Move | Q/E Algorithm | C Camera"),ManualMode,DemoModeName(ManualMode),*Network,
+        DemoCameraPreset==1?TEXT("Near"):DemoCameraPreset==2?TEXT("Middle"):TEXT("Far"));
+    if (DemoRequestedMode!=ManualMode) Status+=FString::Printf(TEXT("\nR%d queued"),DemoRequestedMode);
+    if (DemoRequestedCamera!=DemoCameraPreset) Status+=TEXT("\nCamera queued: release WASD / wait for recovery");
+    if (!FindComparisonServerPawn(P)) Status+=TEXT("\nServer ghost unavailable");
+    if (bWriteFailed) Status+=TEXT("\nCSV write failed");
+    GEngine->AddOnScreenDebugMessage(912341,.25f,bBurst?FColor::Red:FColor::Cyan,Status);
+}
+
 void ULocalRubberbandComparisonSubsystem::StopManualRavs()
 {
     if (bManualRavs)
     {
         RestoreNetwork();
-        if (auto* MP=Cast<ALocalRubberbandMoverPawn>(ManualRavsPawn.Get())) MP->ConfigureRavs(0);
+        if (auto* MP=Cast<ALocalRubberbandMoverPawn>(ManualRavsPawn.Get()))
+        { MP->SetDemoCameraPreset(0); MP->ConfigureRavs(0); }
         FlushTelemetry(); ResetTelemetry(); TelemetryPath.Reset(); PendingRows.Reset(); PendingEvents.Reset(); PendingManualRows.Reset(); LastManualControlState.Reset(); bWriteFailed=false; SegmentId=0;
     }
     bManualRavs=false; bManualModePending=false; ManualRavsPawn.Reset(); ManualSwitchAfter=0.;
@@ -815,10 +934,12 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     if (bBurst && Now >= BurstEnd)
     {
         RestoreNetwork(); NextBurst = Now + 5.0;
+        if (bDemoLaunch && bDemoRandomReady) ScheduleDemoDecision(Now);
         if (bAutoRun && !WriteAutoEvent(TEXT("burst_end"),TEXT("settings_restored"),Now)) EndAutoRun(false,TEXT("event_write_failed"));
     }
     APlayerController* PC = W->GetFirstPlayerController();
     if (TickDemoBootstrap(PC,Now) || TickSuite(PC,PC?PC->GetPawn():nullptr,Now)) return;
+    if (bDemoLaunch && bSuiteClaimed) { TickSimpleDemo(PC,Now); return; }
     if (!PC || !PC->IsLocalController()) { if (bAutoRun) EndAutoRun(false,TEXT("controller_lost")); if (bManualRavs) RestoreNetwork(); return; }
     const bool Key1 = Pressed(PC, EKeys::One, bPrev1);
     const bool Key2 = Pressed(PC, EKeys::Two, bPrev2);
@@ -832,7 +953,12 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     const bool KeyLeft=Pressed(PC,EKeys::LeftBracket,bPrevLeftBracket), KeyRight=Pressed(PC,EKeys::RightBracket,bPrevRightBracket);
     const bool KeyT=Pressed(PC,EKeys::T,bPrevT), KeyY=Pressed(PC,EKeys::Y,bPrevY);
     const bool KeyU=Pressed(PC,EKeys::U,bPrevU), KeyI=Pressed(PC,EKeys::I,bPrevI);
-    if (Pressed(PC, EKeys::V, bPrevV)) bShowMarkers = !bShowMarkers;
+    if (Pressed(PC, EKeys::V, bPrevV))
+    {
+        if (bManualRavs && !bAutoRun) { bDemoOverlay=!bDemoOverlay; ResetDemoTrails(); }
+        else bShowMarkers=!bShowMarkers;
+    }
+    const bool KeyC=Pressed(PC,EKeys::C,bPrevC), KeyB=Pressed(PC,EKeys::B,bPrevB), KeyX=Pressed(PC,EKeys::X,bPrevX);
     APawn* P = PC->GetPawn();
     const bool KeyO=Pressed(PC,EKeys::O,bPrevO);
     const bool KeyN=Pressed(PC,EKeys::N,bPrevN);
@@ -912,6 +1038,19 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
         }
         if (bManualRavs && bMover && ManualRavsPawn.Get()==P)
         {
+            if (KeyB) ResetDemoTrails();
+            if (KeyX) { bDemoTrails=!bDemoTrails; ResetDemoTrails(); }
+            if (KeyC)
+            {
+                if (!CanChangeManualMode(P) || PC->IsInputKeyDown(EKeys::W) || PC->IsInputKeyDown(EKeys::A) || PC->IsInputKeyDown(EKeys::S) || PC->IsInputKeyDown(EKeys::D))
+                    Notice=TEXT("Release WASD and wait for recovery before changing camera");
+                else
+                {
+                    const int32 Next=DemoCameraPreset%3+1;
+                    if (CastChecked<ALocalRubberbandMoverPawn>(P)->SetDemoCameraPreset(Next))
+                    { DemoCameraPreset=Next; bHasLastSample=false; Notice=TEXT("Demo camera changed; not a rollback"); }
+                }
+            }
             if (!bBurst)
             {
                 if (KeyY) ManualLossDirection=(ManualLossDirection+1)%3;
@@ -951,7 +1090,8 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     }
     if (Movement) Status += FString::Printf(TEXT(" | CMC callbacks (pawn total): %d | Last shift: %.0f cm | Offset: %.0f cm"), Movement->GetDemoCorrectionCount(), Movement->GetDemoLastShift(), Movement->GetDemoVisualOffset());
     if (!TelemetryStatus.IsEmpty()) Status += TEXT("\n") + TelemetryStatus;
-    if (bManualRavs && !bAutoRun) Status += TEXT("\n[V] 3 position markers | [1/2] CMC | [G/L] auto test (release WASD first)");
+    if (bManualRavs && !bAutoRun) Status += FString::Printf(TEXT("\n[C] Camera %s (17.5 deg) | [V] Overlay %s | [X] Trails %s | [B] Clear\n[1/2] CMC | [G/L] auto test (release WASD first)"),
+        DemoCameraPreset==1?TEXT("NEAR"):DemoCameraPreset==2?TEXT("MID"):TEXT("FAR"),bDemoOverlay?TEXT("ON"):TEXT("OFF"),bDemoTrails?TEXT("ON"):TEXT("OFF"));
     else Status += TEXT("\nV: markers | O: loss ABC | N: clean ABC | K: Mover research | J: matrix | H: diagnostic root camera | G: diagnostic visual camera | L: RAVS matrix | press again to cancel");
     if (bAutoRun && !bResearch) Status += FString::Printf(TEXT("\nAUTO %d/3 | %.1f/20s | input %s | O cancel"),AutoMode,Now-AutoTrialStart,AutoDirection>0?TEXT("W"):AutoDirection<0?TEXT("S"):TEXT("REST"));
     if (SuiteStage==2 || SuiteStage==4) Status += FString::Printf(TEXT("\nRAVS SUITE %s %d/%d | stop PIE to cancel"),SuiteStage==2?TEXT("Baseline"):TEXT("Matrix"),ResearchTrial+1,ResearchTotal());
@@ -972,6 +1112,8 @@ void ULocalRubberbandComparisonSubsystem::Deinitialize()
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
     if (bAutoRun) EndAutoRun(false,TEXT("pie_ended"));
     if (SuiteStage>0 && SuiteStage<5) FinishSuite(false,TEXT("pie_ended"));
+    if (auto* MP=Cast<ALocalRubberbandMoverPawn>(ManualRavsPawn.Get())) MP->SetDemoCameraPreset(0);
+    ResetDemoTrails();
     RestoreNetwork();
     FWorldDelegates::OnWorldPostActorTick.Remove(PostTickHandle);
     FCoreDelegates::OnEndFrame.Remove(EndFrameHandle);
@@ -1083,6 +1225,7 @@ void ULocalRubberbandComparisonSubsystem::ResetTelemetry()
     TelemetryPawn.Reset();
     TelemetryMode=0;
     TelemetryStatus.Reset();
+    ResetDemoTrails();
 }
 
 void ULocalRubberbandComparisonSubsystem::FlushTelemetry()
@@ -1145,7 +1288,9 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
         {
             const bool A=WriteHeader(TEXT("samples.csv"),TEXT("time_s,segment,mode,burst_active,burst_count,dt_s,root_x,root_y,root_z,visual_x,visual_y,visual_z,camera_x,camera_y,camera_z,server_x,server_y,server_z,reported_speed_xy,root_sample_speed_xy,visual_sample_speed_xy,camera_sample_speed_xy,visual_offset_cm,server_now_gap_cm,cmc_callbacks,cmc_last_replay_shift_cm,mover_rollbacks,auto_trial_s,auto_input,auto_start_yaw,root_yaw,camera_yaw,camera_pitch,research_trial,condition,profile_applied,client_last_sim_frame,server_last_sim_frame,reported_vx,reported_vy,reported_vz,sim_intent_x,sim_intent_y,sim_intent_z,script_intent_x,script_intent_y,script_intent_z,ravs_mode,native_x,native_y,native_z,ravs_offset_x,ravs_offset_y,ravs_events,ravs_accepted,ravs_limited,ravs_deadline,ravs_blocked,ravs_age,ravs_target_s,ravs_residual_x,ravs_residual_y,ravs_effective_threshold_cm,ravs_episode_budget_cm,safety_projection_x,safety_projection_y,base_camera_x,base_camera_y,base_camera_z,camera_ravs_offset_x,camera_ravs_offset_y,camera_ravs_accepted,camera_ravs_limited,camera_ravs_blocked,camera_ravs_residual_x,camera_ravs_residual_y,camera_calc_frame,sample_engine_frame,camera_recovery_rate_x,camera_recovery_rate_y,camera_recovery_accel_x,camera_recovery_accel_y,camera_recovery_age_s,camera_recovery_duration_s,camera_correction_eligible,camera_budget_limited,camera_recovery_scale,camera_base_speed_cm_s,camera_final_budget_cm_s\n"));
             const bool B=WriteHeader(TEXT("mover_rollbacks.csv"),TEXT("time_s,segment,rollback_count,to_server_frame,from_server_frame,research_trial,callback_root_x,callback_root_y,callback_root_z\n"));
-            const bool bManualHeaderOk=!bManualRavs || WriteHeader(TEXT("manual_controls.csv"),TEXT("time_s,segment,ravs_mode,auto_loss,selected_ms,selected_direction,burst_active,burst_count,actual_tx,actual_rx,threshold_cm,max_offset_cm,max_gap_cm,time_scale,deadline_s,accel_cm_s2\n"));
+            const FString ManualHeader=FString(TEXT("time_s,segment,ravs_mode,auto_loss,selected_ms,selected_direction,burst_active,burst_count,actual_tx,actual_rx,threshold_cm,max_offset_cm,max_gap_cm,time_scale,deadline_s,accel_cm_s2,camera_preset,overlay_on,trails_on"))
+                +(bDemoLaunch?TEXT(",random_seed,decision_index,decision_loss,next_delay_s,trail_seconds\n"):TEXT("\n"));
+            const bool bManualHeaderOk=!bManualRavs || WriteHeader(TEXT("manual_controls.csv"),*ManualHeader);
             LastManualControlState.Reset();
             bWriteFailed=!(A&&B&&bManualHeaderOk);
             UE_LOG(LogTemp, Display, TEXT("[LRB Compare] Telemetry: %s"), *TelemetryPath);
@@ -1205,18 +1350,9 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
     const FString Rollbacks=M ? FString::FromInt(RollbackCount) : TEXT("NA");
     Status=FString::Printf(TEXT("XY cm/s: reported %s | root %s | visual %s | camera %s\nVisual offset %s cm | Server-now gap %s cm (NOT prediction error)\nCMC callbacks %s | Mover rollbacks %s"),*Reported,*RootSpeed,*VisualSpeed,*CameraSpeed,*Gap,*ServerGap,*Corrections,*Rollbacks);
     if (M && RollbackCount>0) Status+=FString::Printf(TEXT(" | frame %d -> %d"),LastRollbackFrom,LastRollbackTo);
-    if (bShowMarkers && !bAutoRun && bManualRavs && ManualRavsPawn.Get()==P)
+    if (!bAutoRun && bManualRavs && ManualRavsPawn.Get()==P)
     {
-        auto* MP=CastChecked<ALocalRubberbandMoverPawn>(P);
-        const FVector Native=MP->GetNativeVisualAnchor()->GetComponentLocation();
-        const FVector Display=Visual && Visual->GetAttachParent()?Visual->GetAttachParent()->GetComponentLocation():Native;
-        UWorld* W=GetWorld();
-        DrawDebugSphere(W,RootPos,30.f,12,FColor::Red,false,-1.f,0,2.f);
-        DrawDebugSphere(W,Native,23.f,12,FColor::Blue,false,-1.f,0,2.f);
-        DrawDebugSphere(W,Display,16.f,12,FColor::Green,false,-1.f,0,2.f);
-        DrawDebugLine(W,RootPos,Native,FColor::Blue,false,-1.f,0,2.f);
-        DrawDebugLine(W,Native,Display,FColor::Green,false,-1.f,0,2.f);
-        Status+=TEXT("\nMarkers: RED root | BLUE native | GREEN RAVS display");
+        if (bDemoOverlay) DrawDemoPresentation(P,Root,Visual,Base,bBaseKnown,Server,ServerRoot,Now,Status);
     }
     else if (bShowMarkers && !bResearch)
     {
@@ -1264,6 +1400,82 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
     if (bWriteFailed) Status+=TEXT("\nCSV write failed (check Saved directory)");
     LastRoot=Root; LastVisual=Visual; LastRootPosition=RootPos; LastVisualPosition=VisualPos; LastCameraPosition=CameraPos; bLastCamera=bCamera; LastSampleTime=Now; bHasLastSample=true;
 }
+void ULocalRubberbandComparisonSubsystem::ResetDemoTrails()
+{
+    for (auto& Trail:DemoTrails) Trail.Reset();
+    DemoTrailServer.Reset();
+}
+
+void ULocalRubberbandComparisonSubsystem::DrawDemoPresentation(APawn* Pawn, USceneComponent* Root,
+    USceneComponent* Visual, const FTransform& Base, bool bBaseKnown, APawn* Server,
+    USceneComponent* ServerRoot, double Now, FString& Status)
+{
+    auto* MP=Cast<ALocalRubberbandMoverPawn>(Pawn);
+    auto* Capsule=Cast<UCapsuleComponent>(Root);
+    UWorld* W=GetWorld();
+    if (!MP || !Capsule || !W) { ResetDemoTrails(); return; }
+    const FVector RootPos=Root->GetComponentLocation();
+    const FVector RootFoot=RootPos-Capsule->GetUpVector()*Capsule->GetScaledCapsuleHalfHeight();
+    const auto* Native=MP->GetNativeVisualAnchor();
+    const auto* Display=Visual?Visual->GetAttachParent():nullptr;
+    const FVector ExpectedVisual=Root->GetComponentTransform().TransformPosition(Base.GetTranslation());
+    const auto* ServerCapsule=Cast<UCapsuleComponent>(ServerRoot);
+    if (!ServerCapsule || DemoTrailServer.Get()!=Server) DemoTrails[0].Reset();
+    DemoTrailServer=ServerCapsule?Server:nullptr;
+    const FColor Colors[]={FColor::Magenta,FColor::Red,FColor::Blue,FColor::Green};
+    const float Widths[]={7.f,5.f,3.f,2.f};
+    const float Radii[]={48.f,37.f,28.f,19.f};
+    FVector Feet[4]={FVector::ZeroVector,RootFoot,RootFoot,RootFoot};
+    const bool Valid[]={ServerCapsule!=nullptr,true,Native!=nullptr&&bBaseKnown,Display!=nullptr&&bBaseKnown};
+    if (ServerCapsule)
+    {
+        const FVector Center=ServerCapsule->GetComponentLocation();
+        Feet[0]=Center-ServerCapsule->GetUpVector()*ServerCapsule->GetScaledCapsuleHalfHeight();
+        // Read-only ghost: true authority capsule, never a replicated or collidable actor.
+        DrawDebugCapsule(W,Center,ServerCapsule->GetScaledCapsuleHalfHeight(),ServerCapsule->GetScaledCapsuleRadius(),
+            ServerCapsule->GetComponentQuat(),Colors[0],false,-1.f,1,2.f);
+        if (Valid[3]) DrawDebugLine(W,Feet[0]+FVector(0,0,5),RootFoot+Display->GetComponentLocation()-ExpectedVisual+FVector(0,0,5),Colors[0],false,-1.f,1,1.f);
+    }
+    if (Valid[2]) Feet[2]=RootFoot+Native->GetComponentLocation()-ExpectedVisual;
+    if (Valid[3]) Feet[3]=RootFoot+Display->GetComponentLocation()-ExpectedVisual;
+    const double TrailSeconds=bDemoLaunch?DemoTrailSeconds():3.0;
+    const int32 MaxTrailPoints=bDemoLaunch?FMath::CeilToInt(TrailSeconds*30.0)+2:96;
+    for (int32 I=0;I<4;++I)
+    {
+        auto& Trail=DemoTrails[I];
+        if (!Valid[I] || Feet[I].ContainsNaN()) { Trail.Reset(); continue; }
+        const FVector Foot=Feet[I]+FVector(0,0,3); // small Z lift prevents floor z-fighting
+        // Nested rings retain identity when all four XY positions coincide.
+        constexpr int32 Segments=24;
+        for (int32 J=0;J<Segments;++J)
+        {
+            const double A=2.0*PI*J/Segments, B=2.0*PI*(J+1)/Segments;
+            const FVector P0=Foot+FVector(FMath::Cos(A),FMath::Sin(A),0)*Radii[I];
+            const FVector P1=Foot+FVector(FMath::Cos(B),FMath::Sin(B),0)*Radii[I];
+            DrawDebugLine(W,P0,P1,Colors[I],false,-1.f,1,2.f);
+        }
+        if (!bDemoTrails) { Trail.Reset(); continue; }
+        int32 Expired=0;
+        while (Expired<Trail.Num() && Now-Trail[Expired].Time>TrailSeconds) ++Expired;
+        if (Expired>0) Trail.RemoveAt(0,Expired,EAllowShrinking::No);
+        // Break history on a long sampling gap, not on a correction (correction is the signal).
+        if (!Trail.IsEmpty() && Now-Trail.Last().Time>.25) Trail.Reset();
+        if (Trail.IsEmpty() || Now-Trail.Last().Time>=1.0/30.0)
+        {
+            if (Trail.Num()>=MaxTrailPoints) Trail.RemoveAt(0,Trail.Num()-MaxTrailPoints+1,EAllowShrinking::No);
+            Trail.Add({Now,Foot});
+        }
+        for (int32 J=1;J<Trail.Num();++J)
+            if (!Trail[J-1].Position.Equals(Trail[J].Position,.1f))
+                DrawDebugLine(W,Trail[J-1].Position,Trail[J].Position,Colors[I],false,-1.f,0,Widths[I]);
+        if (!Trail.IsEmpty() && !Trail.Last().Position.Equals(Foot,.1f))
+            DrawDebugLine(W,Trail.Last().Position,Foot,Colors[I],false,-1.f,0,Widths[I]);
+    }
+    Status+=TEXT("\nMAGENTA authority | RED root | BLUE native | GREEN display");
+    if (!ServerCapsule) Status+=TEXT(" | authority unavailable (same-process PIE required)");
+    else if (Valid[3]) Status+=FString::Printf(TEXT(" | authority/display XY %.1f cm (not frame-aligned)"),FVector::Dist2D(Feet[0],Feet[3]));
+}
+
 void ULocalRubberbandComparisonSubsystem::RecordManualControls(double Now)
 {
     auto* MP=Cast<ALocalRubberbandMoverPawn>(ManualRavsPawn.Get());
@@ -1272,10 +1484,12 @@ void ULocalRubberbandComparisonSubsystem::RecordManualControls(double Now)
     const auto& S=MP->GetRavs()->GetSettings();
     const auto& Net=Driver->PacketSimulationSettings;
     const FString State=FString::Printf(TEXT("%d,%d,%d,%d,%s,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f"),SegmentId,S.mode,int32(bAuto),FMath::RoundToInt(1000.*ManualLossSeconds[ManualLossIndex]),ManualLossName(ManualLossDirection),int32(bBurst),BurstCount,Net.PktLoss,Net.PktIncomingLoss,S.threshold,S.maxOffset,S.maxGap,S.timeScale,S.deadline,S.accel);
-    if (State!=LastManualControlState)
+    FString PresentationState=State+FString::Printf(TEXT(",%d,%d,%d"),DemoCameraPreset,int32(bDemoOverlay),int32(bDemoTrails));
+    if (bDemoLaunch) PresentationState+=FString::Printf(TEXT(",%d,%d,%d,%.3f,%.3f"),DemoSeed,DemoDecision,int32(bDemoLastDecisionLoss),DemoScheduledDelay,DemoTrailSeconds());
+    if (PresentationState!=LastManualControlState)
     {
-        PendingManualRows+=FString::Printf(TEXT("%.6f,%s\n"),Now-TelemetryStart,*State);
-        LastManualControlState=State;
+        PendingManualRows+=FString::Printf(TEXT("%.6f,%s\n"),Now-TelemetryStart,*PresentationState);
+        LastManualControlState=PresentationState;
     }
 }
 

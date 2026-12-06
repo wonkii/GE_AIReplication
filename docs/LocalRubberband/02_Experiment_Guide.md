@@ -335,3 +335,89 @@ Python numpy/pandas가 설치된 환경에서 프로젝트 루트 기준:
 python Tools/Ravs/analyze_final.py "<GUID 폴더>" --out analysis_final
 ```
 기존 분석의 2.4~5.5초 수평 위치 기반 측정 정의를 유지합니다. 신규 프로필은 정확한 시행 순서, 조건 라벨, 완료 이벤트 수 및 status.txt까지 확인합니다. 불완전한 90회 실행은 부분 분석을 남기더라도 종료코드 오류로 표시합니다. R0 기준 `comparison_vs_R0.csv`, R14 대 R13 직접 비교 `R14_vs_R13.csv`, `dispersion.csv`, `coverage_status.txt`, `expected_schedule.csv` 및 기존 live_trials/live_medians/live_paired/coverage/peak_frame_diagnostics를 생성합니다. 비교율은 양수=감소이며 기준이 0이면 정의되지 않습니다. 반복 번호 비교는 순서상 대응이며 동일한 네트워크 트레이스를 뜻하지 않습니다.
+
+---
+
+## v2.4.2 이후 — 수동 데모 시각화 패치
+
+### 설치 및 시작
+
+1. 현재 프로젝트를 백업하고 Unreal Editor를 종료한다. 제공된 ZIP의 `Source/` 및 `docs/`를 프로젝트 루트에 덮어쓴다. 전체 프로젝트 또는 기존 문서를 삭제하지 않는다.
+2. UE 5.8 Development Editor x64로 빌드한다. 에디터 실행 후 PIE 미실행 상태에서 Output Log에 `Ravs.PlayDemo`를 입력한다.
+3. 기존과 같이 같은 프로세스의 Client 1 + Dedicated Server로 수동 R14 데모가 시작한다. 기본 카메라 MID, 서버 표시 및 Trail ON. 게임 뷰포트에 키보드 포커스를 준다.
+
+| 키 | 기능 |
+| --- | --- |
+| C | MID → FAR → NEAR → MID. WASD 해제 및 현재 손실/복구 종료 후 변경. |
+| V | 서버/Root/Native/Display 표시 및 전체 궤적 ON/OFF |
+| X | Trail만 ON/OFF (링과 서버 와이어프레임은 유지) |
+| B | 기록된 Trail 삭제 (현재 위치 표시 유지) |
+| 3 / 6 / 7 / 8 / 9 | R0 / R10 / R12 / R13 / R14 |
+| [ / ] | 전체 RAVS 모드 순환 |
+| T / Y / U / I / R | 기존 손실 조작 유지 |
+| 1 / 2 | CMC 모드 복귀 (새 시각화는 수동 Mover/RAVS 전용) |
+
+카메라 설정: 지면 법선 기준 17.5°, UE Pitch -72.5°, FOV 65°, Spring Arm 700/1100/1700cm. 카메라 충돌에 따라 실제 거리가 짧아질 수 있다. 수동 카메라의 yaw는 컨트롤러 입력을 따른다. 회전/시점 변경을 수반한 로그는 기존 정량 결과와 직접 비교하지 않는다.
+
+| 색 | 표시 |
+| --- | --- |
+| 자홍색 | Dedicated Server 현재 권위 캡슐, 발 기준 링/Trail 및 Display 연결선 |
+| 빨간색 | 클라이언트 Mover Root(충돌/예측 위치) |
+| 파란색 | Mover Native Visual Anchor |
+| 초록색 | RAVS 최종 Display |
+
+발 기준 링은 서로 다른 반지름으로, Trail은 서로 다른 굵기로 겹침을 구분한다. Trail은 최근 3초, 최대 30Hz로 저장하고 최신 위치를 연결한다. 발 뼈 궤적이 아니며 점프 시 높이도 따라간다. 서버 캡슐을 찾지 못하면 자홍색 표시 및 기록을 제거하고 unavailable을 표시한다. 자홍색은 권위 월드의 관측 시점 위치이며 네트워크를 통해 수신한 snapshot 또는 같은 시뮬레이션 프레임의 예측 오차가 아니다.
+
+### 수동 검증 체크리스트
+
+- [ ] 정상 통신 정지 상태: 캡슐과 네 가지 링이 겹쳐도 색과 반지름으로 구별되는지 확인.
+- [ ] C 세 번: 먼/가까운/중간 시점으로 전환되고 각도는 일정한지, 마우스 yaw 및 WASD가 일치하는지 확인.
+- [ ] R0과 R14에서 같은 손실 설정을 T로 주입하고 전후 방향 전환: 서버-클라이언트 분리 및 복구가 보이는지 확인. 이동·롤백을 Trail이 표현하는지 확인.
+- [ ] V/X/B, 알고리즘 변경 및 Pawn 교체: 잔상이나 이전 궤적이 남지 않는지 확인.
+- [ ] 카메라 변경 직후 및 손실 발생 중: 시점 변경에 따른 가짜 롤백이 없는지, 복구 중 C가 거부되는지 확인.
+- [ ] `Saved/Experiments/LocalRubberbandRavsDemo/<GUID>/manual_controls.csv`: `camera_preset` (1/2/3), `overlay_on`, `trails_on` 열 확인. `samples.csv`는 기존 스키마 유지.
+- [ ] FPS/프레임 시간: V/X를 켰을 때와 껐을 때 비교. 디버그 렌더링 비용이 크면 정량 실험에는 사용하지 않는다.
+- [ ] PIE 종료 후 `Ravs.RunMotionNano` 또는 필요한 기존 프로필로 회귀 확인. 자동 실험에서는 새 카메라·서버 Ghost·Trail을 사용하지 않는다. 기존 자동 실행 조건을 유지했는지 settings/log와 샘플 카메라 pitch로 확인한다.
+
+UE 빌드와 PIE 실측은 아직 수행되지 않았다. 카메라 거리/FOV, Trail 시간/굵기 및 서버 색은 초기 조정값이다. 와이어프레임은 실제 반투명 캐릭터 복제 Mesh가 아니라 충돌 없는 디버그 표시다.
+
+---
+
+## v2.4.2 이후 — 데모 간소화 패치 (최신 조작 지침)
+
+이 절은 위 수동 데모 조작표를 `Ravs.PlayDemo`에 한해 대체한다. 일반 비교 맵 PIE 및 `Ravs.Run*` 연구 경로는 기존 지침을 따른다.
+
+### 실행과 조작
+
+기존 프로젝트 백업 → 에디터 종료 → 누적 패치 ZIP의 `Source/`, `docs/` 덮어쓰기 → UE 5.8 Development Editor 빌드 → Output Log에서 `Ravs.PlayDemo`. 기본 R14, Middle 카메라, Ghost/Trail ON, 자동 손실 ON.
+
+| 키 | 동작 |
+| --- | --- |
+| WASD | 이동 |
+| Q / E | R0 ↔ R13 ↔ R14 순환 (이전 / 다음, 양 끝 순환) |
+| C | Middle → Far → Near → Middle |
+
+손실 진행 중 입력한 전환은 예약된다. 손실 복원 후 최소 0.75초 경과 및 캐릭터/카메라 추가 보정 오프셋 0.5cm 미만에서 반영한다. C는 WASD 해제도 필요하다. 예약 동안 새 손실을 억제한다. RAVS 변경은 현재 위치를 리셋하지 않고 Trail과 계측 구간만 새로 시작한다. 이전 데모 키(숫자, 대괄호, T/Y/U/I/R/V/X/B, 연구 실행 키)는 이 실행 경로에서 처리하지 않는다.
+
+### 자동 손실과 Trail
+
+- 최초/다음 판단 대기: 3~7초 균등 무작위. 대기가 지나도 이동 입력과 복구 안정 조건이 충족될 때만 판단한다. 카메라/알고리즘 전환 후 대기를 다시 설정한다.
+- 판단마다 70% 손실, 30% 정상 유지. 손실이면 TX/RX/BOTH 및 100/250/500/1000/1200/1500ms 각각 균등 선택, 해당 방향 100% 패킷 손실. 연속 중첩하지 않으며 종료 시 기존 설정으로 복원한다. 유효한 클라이언트 Pawn/NetDriver를 잃으면 손실 복원. 적용 실패 시 자동 손실 중단 후 HUD/로그에 표시.
+- `ravs.Demo.TrailSeconds 5` : Trail 최대 기록 시간 5초. PIE 중에도 콘솔로 변경 가능. 기본 3초, 0.25~10초 범위로 제한. 시간 기준이며 공간상의 미터 단위 제한은 아니다. 최대 점 수는 ceil(초×30)+2, 계층별 적용. 이전 네 색상과 서버 권위 표시 유지.
+- `ravs.Demo.Seed 12345` : PIE 실행 전 입력하여 난수 시드 지정. `ravs.Demo.Seed -1` : 새 PIE마다 새 시드(기본). 다음 실행부터 적용. 지속 설정이 필요하면 프로젝트 `Config/DefaultEngine.ini`의 기존 또는 새 `[ConsoleVariables]` 섹션에 `ravs.Demo.TrailSeconds=3.0`, `ravs.Demo.Seed=-1`을 추가할 수 있다. 프로젝트 설정 파일은 이 패치에서 덮어쓰지 않는다.
+- HUD는 알고리즘 이름, 네트워크 상태/현재 burst 방향과 설정 지속 시간, 카메라, 키 안내만 기본 표시. 추가로 전환 대기 및 서버/CSV/손실 오류를 표시. UE on-screen debug message 방식 유지.
+
+### 로그와 재현성
+
+`Saved/Experiments/LocalRubberbandRavsDemo/<GUID>/manual_controls.csv`의 기존 열 뒤에 `random_seed,decision_index,decision_loss,next_delay_s,trail_seconds` 추가. `decision_index=0`은 아직 판단 없음; `decision_loss`는 최근 판단에서 손실을 선택했는지 여부이며 실제 burst는 `burst_active`/`actual_tx`/`actual_rx`로 확인. SKIP 시 selected_ms/direction은 이전 선택값 유지. next_delay_s는 마지막 예약 대기 길이(남은 시간이 아님). Output Log에 판단마다 LOSS/SKIP/FAILED 및 방향·지속 시간 기록. 동일 시드는 손실 선택 순서를 재현할 수 있지만 입력, 스케줄 및 프레임 차이가 있어 정확히 같은 네트워크 타임라인이나 동작을 보장하지 않는다. 정량 비교는 고정 시나리오 `Ravs.RunFinalConfirm` 등 기존 연구 명령 사용.
+
+### 검증 체크리스트
+
+- [ ] R14 시작, E→R0→R13→R14, Q 역순. 기존 숫자 키 및 T/R/V/X/B에 의해 데모 상태가 바뀌지 않는지 확인.
+- [ ] WASD 이동 중 손실과 SKIP이 모두 발생하고 방향/시간이 다양하며, 손실 종료 후 TX/RX 설정이 복원되는지 확인. 정지 중 신규 손실 시작 없음.
+- [ ] 손실 도중 Q/E/C 입력: 복구 후 알고리즘 전환, WASD 해제 후 카메라 전환. 예약 중 새 손실 없음.
+- [ ] Trail 1초/5초/10초와 범위 밖 값 테스트, 이전 점 제거 및 항상 표시, 알고리즘 변경 시 초기화.
+- [ ] 고정 시드로 두 세션의 판단 순서 비교(시간과 움직임은 동일 보장 아님). CSV 및 Output Log에서 SKIP/LOSS 구별, 종료 후 네트워크 설정 복원 확인.
+- [ ] `Ravs.RunFinalConfirm` 90회 또는 기존 소규모 프로필 회귀 테스트. 정량 실험 카메라/손실 조건/CSV 스키마가 이전과 같은지 확인.
+
+현재 UE 빌드/PIE 테스트는 수행되지 않았다. 이 지침의 검증 항목은 실제 에디터에서 확인해야 한다.
