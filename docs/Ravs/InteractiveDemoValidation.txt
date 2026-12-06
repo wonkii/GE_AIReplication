@@ -1,0 +1,4 @@
+PASS: 14 automatic runner functions byte-identical; MoverPawn and all 3 mitigation files byte-identical.
+PASS: source checks for demo/suite isolation, manual teardown and telemetry branches.
+PASS: extracted C++ policy expressions compiled and ran: 6 durations, TX/RX/BOTH and legacy both, 14 cyclic mode transitions.
+NOT TESTED: UE 5.8 UHT/UBT compilation, editor launch, runtime input/camera/network/HUD/CSV behavior.

@@ -17,10 +17,10 @@ namespace {
 URollbackAdaptiveSmoothingComponent::URollbackAdaptiveSmoothingComponent(){PrimaryComponentTick.bCanEverTick=true;PrimaryComponentTick.bStartWithTickEnabled=false;PrimaryComponentTick.TickGroup=TG_PrePhysics;Core.s.mode=0;}
 void URollbackAdaptiveSmoothingComponent::Configure(UMoverComponent* M,USceneComponent* Native,USceneComponent* Display,UCapsuleComponent* Root,int32 Mode){
  if(Mover.IsValid())Mover->OnPostSimulationRollback.RemoveDynamic(this,&URollbackAdaptiveSmoothingComponent::OnRollback);
- Mover=M;NativeAnchor=Native;DisplayAnchor=Display;Capsule=Root;PendingRollbacks=0;Core.reset();Core.s.mode=FMath::Clamp(Mode,0,6);
+ Mover=M;NativeAnchor=Native;DisplayAnchor=Display;Capsule=Root;PendingRollbacks=0;Core.reset();Core.s=Ravs::Settings{};Core.s.mode=FMath::Clamp(Mode,0,14);
  Core.s.threshold=FMath::Clamp(CThreshold.GetValueOnGameThread(),1.f,100.f);Core.s.maxOffset=FMath::Clamp(COffset.GetValueOnGameThread(),1.f,500.f);Core.s.maxGap=FMath::Clamp(CGap.GetValueOnGameThread(),1.f,600.f);Core.s.timeScale=FMath::Clamp(CTime.GetValueOnGameThread(),.25f,3.f);Core.s.deadline=FMath::Clamp(CDeadline.GetValueOnGameThread(),.1f,1.f);Core.s.accel=FMath::Clamp(CAccel.GetValueOnGameThread(),100.f,50000.f);
- // R6: tuned full candidate from the two-repeat offline grid search.
- if(Core.s.mode==6){Core.s.timeScale=FMath::Clamp(Core.s.timeScale*1.25,.25,3.);Core.s.accel=FMath::Clamp(Core.s.accel*2.,100.,50000.);}
+ // R6 remains the v1 reference; v2 presets share replay tuning.
+ Ravs::applyModeTuning(Core.s);
  if(Display)Display->SetRelativeLocation(FVector::ZeroVector);
  if(M&&Mode>0)M->OnPostSimulationRollback.AddUniqueDynamic(this,&URollbackAdaptiveSmoothingComponent::OnRollback);
  SetComponentTickEnabled(Mode>0);

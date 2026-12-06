@@ -8,6 +8,9 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Controller.h"
 #include "Camera/CameraComponent.h"
+#include "Camera/CameraTypes.h"
+#include "Engine/World.h"
+#include "EngineGlobals.h"
 #include "DefaultMovementSet/CharacterMoverComponent.h"
 #include "DefaultMovementSet/Modes/WalkingMode.h"
 #include "DefaultMovementSet/Modes/FallingMode.h"
@@ -214,8 +217,41 @@ bool ALocalRubberbandMoverPawn::SetDiagnosticCameraFollow(bool bFollow)
 
 void ALocalRubberbandMoverPawn::ConfigureRavs(int32 Mode)
 {
-    if(IsLocallyControlled() && GetLocalRole()==ROLE_AutonomousProxy) RavsComponent->Configure(Mover,NativeVisualAnchor,MitigationVisualAnchor,Capsule,Mode);
+    if(IsLocallyControlled() && GetLocalRole()==ROLE_AutonomousProxy) { CameraRavs.s=RavsCamera::forMode(Mode); CameraRavs.reset(); CameraRavsFrame=~uint64(0); bRavsCameraBlocked=bRavsCameraSample=bRavsCameraEligible=false; RavsComponent->Configure(Mover,NativeVisualAnchor,MitigationVisualAnchor,Capsule,Mode); }
 }
 
 URollbackAdaptiveSmoothingComponent* ALocalRubberbandMoverPawn::GetRavs() const { return RavsComponent.Get(); }
 USceneComponent* ALocalRubberbandMoverPawn::GetNativeVisualAnchor() const { return NativeVisualAnchor.Get(); }
+
+// View-only stabilization after normal spring-arm evaluation. Never edits component or pawn transforms.
+void ALocalRubberbandMoverPawn::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
+{
+    Super::CalcCamera(DeltaTime,OutResult);
+    if(!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy || !RavsComponent || !CameraBoom || !MitigationVisualAnchor) return;
+    RavsBaseCamera=OutResult.Location; RavsBaseCameraFrame=GFrameCounter;
+    bRavsCameraSample=true;
+    if(RavsComponent->GetMode()!=12 && RavsComponent->GetMode()!=13 && RavsComponent->GetMode()!=14) return;
+    const auto ToXY=[](const FVector& V){return Ravs::V{V.X,V.Y};};
+    if(CameraRavsFrame!=GFrameCounter)
+    {
+        CameraRavsFrame=GFrameCounter;
+        bRavsCameraBlocked=false;
+        bRavsCameraEligible=RavsComponent->IsCameraCorrectionEligible();
+        CameraRavs.step({ToXY(MitigationVisualAnchor->GetComponentLocation()),ToXY(OutResult.Location),ToXY(GetVelocity()),DeltaTime,bRavsCameraEligible});
+    }
+    const auto& E=CameraRavs.out.offset;
+    if(E.len()<1e-6) return;
+    const FVector Desired=OutResult.Location+FVector(E.x,E.y,0.);
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(RavsCameraSafety),false,this);
+    FHitResult Hit;
+    const auto Shape=FCollisionShape::MakeSphere(FMath::Max(5.f,CameraBoom->ProbeSize));
+    // Reject on either camera-path or arm-path obstruction. Native spring-arm collision remains authoritative.
+    const FVector ArmOrigin=CameraBoom->GetComponentLocation()+CameraBoom->TargetOffset;
+    if(!GetWorld() || CameraBoom->IsCollisionFixApplied() ||
+       GetWorld()->SweepSingleByChannel(Hit,OutResult.Location,Desired,FQuat::Identity,CameraBoom->ProbeChannel,Shape,Params) ||
+       GetWorld()->SweepSingleByChannel(Hit,ArmOrigin,Desired,FQuat::Identity,CameraBoom->ProbeChannel,Shape,Params))
+    {
+        CameraRavs.rejectOffset(); bRavsCameraBlocked=true; return;
+    }
+    OutResult.Location=Desired;
+}

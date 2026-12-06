@@ -21,6 +21,7 @@ public:
  const Ravs::Settings& GetSettings() const{return Core.s;}
  int32 GetMode() const{return Core.s.mode;}
  bool WasBlocked() const{return bBlocked;}
+ bool IsCameraCorrectionEligible() const{return Core.sinceRollback<=Core.s.gate || Core.out.limited || Core.out.deadlineHit || bBlocked;}
 private:
  UFUNCTION() void OnRollback(const FMoverTimeStep& Step,const FMoverTimeStep& Invalidated);
  TWeakObjectPtr<UMoverComponent> Mover;

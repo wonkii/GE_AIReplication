@@ -1,0 +1,240 @@
+# RAVS 개발 및 알고리즘 변경 이력
+
+기준일: 2026-12-06 · 기준 구현: v2.4.2 · 다음 개발: v3.0 (계획)
+
+**관리 규칙 (누적형)**: 기존 버전 내용은 삭제하거나 최신 내용으로 덮어쓰지 않는다. 새 버전이 나오면 파일 끝에 `## vX.Y.Z — 제목`을 추가하고, 그 아래 `### 변경 사항 / 검증 / 결정` 등 필요한 항목을 작성한다. 오기 수정은 해당 버전 아래 정정 근거를 남기거나 최신 버전의 정정 항목에 기록한다. 구현, 실측, 오프라인, 제안 및 미검증을 명시한다. 원본 문서에 적힌 과거 시점의 미검증/예상/권장 문구는 당시 상태를 나타내며 최신 상태와 혼동하지 않는다. 원본의 프로젝트 상대 경로는 프로젝트 루트 기준이며, 이 통합 파일의 위치에서 링크가 직접 연결되지 않을 수 있다.
+
+설계, 모드, 파라미터, 소스 변경 및 버전별 구현 배경. 과거 설계는 그대로 보존하고 변경 내용은 해당 후속 버전에 추가한다.
+
+관련 문서: [00 RAVS 이전 연구 및 기준선 기록](00_Pre_RAVS_Research.md) · [02 RAVS 실행 및 실험 가이드](02_Experiment_Guide.md) · [03 RAVS 실험 결과 및 검증 이력](03_Experiment_Results.md) · [04 RAVS 연구 계획 및 후속 개발 이력](04_Research_Roadmap.md)
+
+
+---
+
+## v1.0 — R0–R6 캐릭터 보정
+
+> 출처: `RAVS_v1_guide.md`.
+
+### 이번 버전의 변경 요약
+
+초기 구현. 캐릭터 수평 오프셋 후처리, R0~R6 모드 추가.
+
+### 설계
+
+`Capsule -> NativeVisualAnchor -> MitigationVisualAnchor -> Mesh -> CameraBoom (visual follow)`.
+Mover는 NativeVisualAnchor만 제어하고, RAVS는 로컬 Autonomous Proxy에서 후처리 XY 오프셋만 변경한다. Root/collision/replication/input prediction은 직접 수정하지 않는다. SpringArm의 기존 충돌 테스트는 유지한다. 제공 NP 소스에서 보간 finalize는 world pre-actor 단계에서 수행되며 RAVS는 PrePhysics tick, CameraBoom은 RAVS tick prerequisite를 갖는다. 실제 프레임 순서는 PIE에서 확인해야 한다.
+
+- 롤백 delegate로 최근 120ms 보정 허용 창 생성. 실제 보정량이 직접 제공되지 않아 native 위치 차분에서 전/현 속도 사다리꼴 적분을 빼서 residual 추정. 임계값은 max(12cm, 기대 이동량 × 1.25). 롤백 콜백 자체를 위치 보정으로 간주하지 않는다.
+- 감쇠 오프셋: 잔여 오프셋 - 새 residual, 목표 시간 0.10~0.45s (기본), 반대 방향이면 최대 35% 증가, 시간 배율/최대 .55s 제한. 95% 목표의 지수 감쇠, 가속도 제한은 일반 감쇠 단계에서만 적용.
+- 추가 오프셋 최대 180cm, 총 수평 gap 목표 220cm. Native gap이 더 크면 기존 gap을 악화시키지 않는 정책이지 총 gap 절대 상한이 아니다. Deadline .65s 및 연속 rollback quiet gate; hard clamp, collision, deadline 시 급격한 변화가 남을 수 있다. 가속도/속도 제한은 전체 출력의 하드 보장이 아니다.
+- 전체 모드에서 capsule 중심에서 목표 수평 위치까지 sphere sweep(반경 capsule × .8), blocked 시 추가 오프셋 제거. Mesh clipping을 완전히 방지하지 않으며, native offset 자체와 물리 충돌은 고치지 않는다. 별도 회전/수직/카메라 독립 필터는 구현하지 않았다. 일반 카메라 회전/조작 반응을 유지하기 위한 설계 선택이다.
+- 실험용 pawn만 수정. Mover의 PrimaryVisualComponent를 일반 SceneComponent로 변경했기 때문에 native montage 및 mesh-specific API 의존성이 있는 본 게임에는 그대로 적용하지 않는다. 현재 실험 pawn은 single-node locomotion blendspace를 사용한다. G로 R0 parity 확인 필요.
+
+### 모드
+
+| 모드 | 동작 |
+|---|---|
+| R0 | native smoothing + visual camera, 추가 필터 없음 |
+| R1 | 고정 150ms 지수 감쇠, 새 보정마다 교체 |
+| R2 | magnitude-adaptive |
+| R3 | R2 + 잔여 오프셋 누적, episode deadline |
+| R4 | R3 + 이동 방향 인지 |
+| R5 | R4 + correction rate 완화 + presentation collision sweep |
+| R6 | R5 + 튜닝 후보: timeScale 1.25, accel 24000 cm/s² (기본 cvar 기준) |
+
+
+---
+
+## v1.1 — 자동 PIE Full Suite
+
+> 출처: `RAVS_v1_1_auto_suite.zip / docs/Ravs/AutoSuite.md`.
+
+### 이번 버전의 변경 요약
+
+자동 시작/종료, 18회 baseline gate 및 560회 비교. 코어 알고리즘 유지.
+
+
+---
+
+## v1.2 — 수동 Interactive Demo
+
+> 출처: `RAVS_v1_2_guide.md`.
+
+### 이번 버전의 변경 요약
+
+수동 모드 전환·손실 주입·마커·HUD 추가. Pawn/코어 변경 없음.
+
+
+---
+
+## v1.2.1 — 빌드 핫픽스
+
+> 출처: `RAVS_v1_2_1_build_hotfix.zip 및 이전 빌드 오류 기록`.
+
+### 변경 사항
+
+`LocalRubberbandComparisonSubsystem.cpp` 한 파일 교체. 기존 `C` 지역 변수 shadowing(C4456) 해결을 위해 수동 헤더 상태 변수를 `bManualHeaderOk`로 구분. 알고리즘 변경 없음.
+
+
+---
+
+## v2.0 — R7–R10 및 Fast/Detail
+
+> 출처: `RAVS_v2_guide.md`.
+
+### 이번 버전의 변경 요약
+
+R7~R10 추가, 핵심 6조건, 경량 로그.
+
+### 모드
+
+R0~R6 코어 보존. R7: 누적 오프셋이 상한에 접근할 때 새 요청을 soft saturation, 최종 hard cap 유지. R8: 이동 의도 평행/수직 오프셋에 개별 감쇠(기본 수직 시간배율 1.25). R9: 제한 시간 직전 250ms 이하 구간에서 finite-time 수렴 목표를 점진적으로 적용, 확장/overshoot 억제. 마지막 안전 리셋 유지. R10: 탐색 후보(기본 threshold 12cm, maxOffset 180cm, maxGap 220cm, timeScale 1.5, lateralScale 0.5, softStart 0.75, deadline .65s, accel 24000cm/s², maxSpeed 1800cm/s). R6 기본 timeScale 1.25, accel 24000. CVar 기본값에서 preset 배율 적용. R7~R9는 R6 시간 배율/가속도 유지. 추가 수평 보정만 대상으로 하며 충돌 안전 검사는 그대로 유지한다. 가속도·속도 제한은 안전 우선 분기에서 우회될 수 있으며 보장된 최댓값이 아니다. 큰 순간 보정이나 deadline에서 snap이 여전히 가능하다.
+
+
+---
+
+## v2.1 — R11 및 Micro
+
+> 출처: `RAVS_v2_1_guide.md`.
+
+### 이번 버전의 변경 요약
+
+R11 적응 임계값/동적 예산 추가. R10 보존.
+
+### R11 (R10 독립 보존)
+
+- 최근 롤백의 지수 감쇠 누적량(0.10s), 잔차 방향 일관성(0.06s)을 이용해 12→10cm 가변 검출 임계값. 기존 정상 이동량×1.25 하한과 롤백 120ms gate 유지. 롤백이 없으면 개입하지 않음.
+- 보정 규모=max(episode 최대 native-root 수평 gap, 1.5×잔차 크기). 규모 30~130cm에서 smoothstep으로 35~180cm 오프셋 예산 확대. 에피소드 중 예산이 축소되어 생기는 튐 방지. 작은 규모 수렴시간 배율 0.8에서 큰 규모 1로 증가(기본 R10 1.5배 적용 후).
+- 심각도에 따라 soft-limit 시작 비율 .75→.98. 높은 심각도에서 오프셋 수용 여유를 더 활용. 잔여거리·속도·가속도에 따른 deadline reserve 적용. 650ms deadline, 180cm 추가 상한 및 max(220cm, native gap) 총 수평 gap 정책 유지. 최종 안전 제한·충돌 실패 시 오프셋 즉시 제거 가능, 절대적 가속도 보장 아님. 수평 presentation만 수정.
+- `samples.csv` 끝에 `ravs_effective_threshold_cm`, `ravs_episode_budget_cm` 추가 (R11 외 NA). `ravs_v21_settings` 이벤트와 settings.txt에 preset 기록. R11 추가 상수는 RavsCore.h에서 조정; 신규 CVar 아님.
+
+
+---
+
+## v2.2 — R12 독립 카메라
+
+> 출처: `RAVS_v2_2_guide.md`.
+
+### 이번 버전의 변경 요약
+
+R12: R10 캐릭터 코어와 별도 카메라 안정화.
+
+### 알고리즘
+
+R12 캐릭터 코어는 R10과 같은 stepV2 경로와 파라미터를 사용. 기존 서버 권위, Capsule, Mesh/Native Visual, Spring Arm 계층 유지. Pawn::CalcCamera가 Super::CalcCamera에서 기본 POV를 구한 다음 로컬 Autonomous Proxy R12의 최종 POV Location에만 XY 오프셋을 더함. 카메라 회전, FOV 및 Z는 변경하지 않음. 프레임당 한 번 코어 상태 갱신.
+
+정상 이동 예상량은 이전·현재 속도의 사다리꼴 적분. 화면용 캐릭터 위치의 잔여 변위가 24cm를 초과하고 최근 롤백(120ms) 또는 캐릭터 안전/강제 수렴/충돌 제한이 있을 때, 기본 카메라 위치 변화에 실제로 반영된 같은 방향 성분만 상쇄. 추가 카메라 오프셋의 크기를 150cm로 제한. 새 보정이 없는 프레임에 지수 감쇠 (95% 수렴 목표 0.40초, 최대 감쇠 이동 속도 1200cm/s, 잔여 0.25cm 미만은 0). 새 보정 프레임에는 바로 감쇠하지 않음. 이 시간은 단일 보정의 목표이지 연속 보정의 절대 종료 보장이 아님. 캐릭터 상한 180cm, 총 위치 차이 정책 220cm/기존 native gap 유지.
+
+카메라 충돌 시 기존 Spring Arm collision fix 적용 여부를 우선 검사. 추가 위치까지의 기본 카메라 경로 및 arm origin 경로에 sphere sweep(ProbeChannel, 최소 반경 5cm)을 수행. 충돌 시 추가 offset 제거, 원래 POV 사용. 이런 강제 제거는 새로운 위치 튐을 발생시킬 수 있음. 카메라 상대 거리, 가시성, 조준/카메라 기반 trace의 변화 가능성이 있으므로 실제 게임에서 검증 필요. 캐릭터 러버밴딩 자체는 R10과 동일하며 이 버전의 주요 개선 대상은 화면 이동.
+
+
+---
+
+## v2.3 — R13 Quintic 복구
+
+> 출처: `RAVS_v2_3_guide.md`.
+
+### 이번 버전의 변경 요약
+
+R13: Quintic, 카메라 상한 180cm.
+
+### 알고리즘
+
+R13은 R10 캐릭터 보정 및 R12의 카메라 감지/충돌 처리 유지. 카메라 수평 오프셋만 변경.
+- R12: threshold 24 cm, cap 150 cm, 95% settle 0.4 s, decay speed 1200 cm/s.
+- R13: threshold 24 cm, cap 180 cm (실험 후보), quintic nominal duration 0.4 s, recovery step speed target 1200 cm/s. Duration >= 1.875*|offset|/maxSpeed. 새 보정에서 현재 rate/acceleration을 초기조건으로 재계획. 상한 투영/충돌 차단/속도 클램프에서는 연속성을 보장하지 않음. 0.25cm 미만과 rate 5cm/s 미만에서 snap, 종료 상태 0.
+- 복구 이동 속도 제한은 최종 카메라 속도 제한이 아님. 수평만 적용, 회전 및 Z 그대로. 180cm 상한은 150cm 기존 설정 대비 30cm 추가 허용이며 실제 게임 안전성은 미확정.
+- Critically damped spring 구현도 코어/재생에 포함, 현재 PIE R13은 quintic만 사용.
+- 기존 R12는 동일한 입력에서 기존 코어와 출력 동일성 50,000스텝 확인. R10/R13 캐릭터 코어 20,000스텝 동일성 확인. 실제 엔진 빌드/실행 미검증.
+
+
+---
+
+## v2.4 — R14 Motion-Aware 복구
+
+> 출처: `RAVS_v2_4_guide.md`.
+
+### 이번 버전의 변경 요약
+
+R14: 최종 변위 예산 기반 복구, 상한 180cm 유지.
+
+### 알고리즘
+
+R10 캐릭터 코어를 변경하지 않는다. R13의 카메라 수평 보정 감지(24cm), 180cm 카메라 상한, 1200cm/s 추가 복구 이동 제한, 기존 Spring Arm 및 Sphere Sweep 안전 검사 유지. R14는 Quintic 복구 중에만 기본 카메라 변위 B와 요청 복구 변위 M의 합을 고려한다.
+
+- L = max(1600*dt, |B|), choose largest alpha in [0,1] with |B+alpha*M| <= L. Quadratic positive root; no extra acceleration of already-over-budget base movement in this frame. B and M are 2D world-space vectors. Opposing directions can use more of the recovery increment.
+- Proposed increment is limited by recovery speed and offset ball before projection. Clipped step replans from actual applied increment with acceleration estimate clipped to 2000 cm/s² and remaining time >= 120ms. Initial target 350ms (not hard deadline); no hard terminal speed/acceleration/jerk guarantee. Small final snap also checked against full-frame budget.
+- Fresh correction acceptance, collision resets, invalid dt resets are exceptions; there is no absolute final camera speed cap. When base alone is too fast recovery cannot worsen its magnitude, but cannot always reduce it. Long continuous motion may postpone convergence; no forced deadline was added to the camera branch. Character safety and collision priority unchanged. Rotation/Z remain unfiltered.
+- `camera_budget_limited`, `camera_recovery_scale`, `camera_base_speed_cm_s`, `camera_final_budget_cm_s` appended to CSV. R14 camera settings recorded in settings.txt and ravs_camera_settings. Logged budget is effective (max target and base speed). Core uses CalcCamera dt, CSV analysis uses sample dt; compare only same-frame valid samples and allow time/rounding differences.
+
+
+---
+
+## v2.4 (Micro 회귀 검증) — 동일 코드의 후속 실행
+
+> 출처: `RAVS_v241_analysis 및 기존 실험 기록`.
+
+### 변경 사항
+
+별도 알고리즘 변경 없음. `Trials_v2_4_1.zip`은 Micro 결과 파일명이며 새 v2.4.1 패치로 간주하지 않는다.
+
+
+---
+
+## v2.4.2 — 최종 90회 종합 검증
+
+> 출처: `RAVS_v2_4_2_guide.md`.
+
+### 이번 버전의 변경 요약
+
+종합 프로필 13 추가. 알고리즘 변경 없음.
+
+### 최종 평지 구조 (완료 보고서)
+
+러버밴딩은 클라이언트 예측과 서버 권위 상태의 차이를 재조정할 때 나타나는 시각적 위치 불연속이다. 손실·지연·입력 방향 전환·충돌 등은 불일치를 키울 수 있다. 연구 방향은 예방(불일치 자체 감소), 완화(표시 충격 감소), 복구(일치 상태로 수렴) 중 완화와 복구다.
+
+
+### 표시 계층 분리
+
+| 계층 | 역할 |
+| --- | --- |
+| 서버 / Mover | 권위 위치, 예측, 롤백, Capsule 충돌 유지 |
+| Native Visual Anchor | Mover의 기본 시각 보간 위치 |
+| Character RAVS (R10) | 롤백 잔차 추정, 연속 오프셋 누적 및 방향별 감쇠, 안전 거리 투영 |
+| Mesh / Spring Arm | 보정된 캐릭터 표시 및 기존 카메라 충돌 검사 |
+| Camera RAVS (R12–R14) | CalcCamera에서 독립 XY 오프셋, 추가 충돌 검사, 복구 궤적 |
+| Final Camera POV | 최종 화면 위치; Z 및 회전은 직접 필터링하지 않음 |
+
+
+### 핵심 계산 및 제약
+
+캐릭터 잔차 = 현재 Native 위치 − 이전 Native 위치 − (이전 속도 + 현재 속도) × Δt / 2. 최근 롤백 120ms 창에서 임계값 max(12cm, 기대 이동량 × 1.25)를 적용한다. 새 잔차를 기존 오프셋에 누적하고, 최종 추가 오프셋을 180cm로 제한한다. 총 Visual–Root 목표는 max(220cm, Native–Root 거리)이며 절대 220cm 보장은 아니다.
+
+R12 이후 최종 카메라 = 기본 카메라 + 독립 카메라 오프셋. R13은 5차 다항식으로 위치·속도·가속도를 고려하여 0으로 수렴시키며 R14는 복구량을 추가 제어한다. 기본 변위 B, 요청 복구 변위 M에 대해 ||B + αM|| ≤ max(1600Δt, ||B||)인 최대 α(0~1)를 선택한다. 충돌 또는 신규 보정 수용에서는 안전 정책을 우선한다.
+
+> 보정은 서버 권위 위치나 네트워크 전송 자체를 변경하지 않는다. 속도 예산은 일반 복구 단계의 정책이며 전체 카메라 속도·Jerk의 절대 상한은 아니다. 근거: [1–6].
+
+### 개발 이력 및 실험 자동화 (완료 보고서)
+
+| 버전 / 모드 | 구현 및 결과 |
+| --- | --- |
+| v1 · R0–R6 | R0 기준, R1 고정 감쇠, R2 적응, R3 누적, R4 방향 인지, R5 안전, R6 튜닝. |
+| v1.1–1.2.1 | 자동 RunSuite 및 수동 PlayDemo, 빌드 핫픽스. 전체 578회 약 92분. |
+| v2 · R7–R10 | Soft Constraint, 방향별 감쇠, Deadline-aware 복구. Fast 54회 약 8분 35초. |
+| v2.1 · R11 | 적응 임계값과 동적 예산. Micro 24회 약 3분 49초. 성능 개선 부족으로 보류. |
+| v2.2 · R12 | 캐릭터/카메라 분리. Camera Micro 24회에서 TX1200 최대 105.28→40.63cm. |
+| v2.3 · R13 | Quintic, 카메라 상한 150→180cm. Nano 12회에서 TX1200 35.29→18.97cm. |
+| v2.4 · R14 | Motion-Aware 복구. Nano/Micro에서 TX1200 P99 속도 약 14% 감소 재현. |
+| v2.4.2 | R0/R10/R12/R13/R14 최종 종합 90회. 알고리즘 소스 변경 없음. |
+
+
+### 실패에서 얻은 설계 근거
+
+R11의 낮은 임계값은 90° 조건의 수용 보정을 늘렸지만 최대 이동량을 낮추지 못했다. 1,200ms에서 안전 거리 투영이 최소 시각 이동량을 강제하는 사례를 발견해 R12의 분리 구조로 전환했다. R13은 빠른 완전 수렴을, R14는 기본 이동과 복구 이동의 합을 제한하는 데 집중했다.
+
+
+### 반복 실험 비용 절감
+
+전체 매트릭스 대신 6개 대표 조건(Fast), 4개 회귀 조건(Micro), 2개 심각 조건(Nano)을 사용했다. Nano는 약 1분 54초로 전체 실험 대비 97.9% 짧다. 이는 실험 범위 축소 및 오프라인 탐색 활용에 따른 절감이며 동일 검증량의 엔진 실행 가속은 아니다. R13 720조합(17,280 재생), R14 144조합+4 비교 설정(1,776 재생)을 실제 로그로 사전 선별했다.
+
+> 중간 버전 수치는 해당 세션의 관측값이며 최종 종합 실험의 직접 비교 결과와 혼합하지 않는다. [1–7], 이전 실험 분석 자료 및 대화 기록.

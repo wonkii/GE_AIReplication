@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
 #include "MoverSimulationTypes.h"
+#include "Mitigation/RavsCameraCore.h"
 #include "LocalRubberbandMoverPawn.generated.h"
 
 class UCapsuleComponent;
@@ -28,6 +29,14 @@ public:
     virtual void ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& InputCmdResult) override;
     virtual FVector GetVelocity() const override;
     virtual void Tick(float DeltaSeconds) override;
+    virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
+    const RavsCamera::Output& GetCameraRavsOutput() const { return CameraRavs.out; }
+    const RavsCamera::Core& GetCameraRavsCore() const { return CameraRavs; }
+    bool WasRavsCameraEligible() const { return bRavsCameraEligible; }
+    FVector GetRavsBaseCamera() const { return RavsBaseCamera; }
+    bool WasRavsCameraBlocked() const { return bRavsCameraBlocked; }
+    bool HasRavsCameraSample() const { return bRavsCameraSample; }
+    uint64 GetRavsBaseCameraFrame() const { return RavsBaseCameraFrame; }
     // Local input producer only; never sets server inputs or transforms.
     void SetResearchIntent(bool bEnabled, const FVector& Intent) { bResearchIntent=bEnabled; ResearchIntent=Intent; }
     void ConfigureRavs(int32 Mode);
@@ -55,6 +64,10 @@ private:
 UPROPERTY(Transient) TObjectPtr<UInputAction> LookAction;
 UPROPERTY(Transient) TObjectPtr<UInputAction> MouseLookAction;
 UPROPERTY(Transient) TObjectPtr<UInputAction> JumpAction;
+    RavsCamera::Core CameraRavs;
+    FVector RavsBaseCamera=FVector::ZeroVector;
+    uint64 CameraRavsFrame=~uint64(0), RavsBaseCameraFrame=0;
+    bool bRavsCameraBlocked=false, bRavsCameraSample=false, bRavsCameraEligible=false;
     bool bResearchIntent=false;
     FVector ResearchIntent=FVector::ZeroVector;
     FVector2D MoveAxes=FVector2D::ZeroVector;

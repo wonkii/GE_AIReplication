@@ -1,0 +1,337 @@
+# RAVS 실행 및 실험 가이드
+
+기준일: 2026-12-06 · 기준 구현: v2.4.2 · 다음 개발: v3.0 (계획)
+
+**관리 규칙 (누적형)**: 기존 버전 내용은 삭제하거나 최신 내용으로 덮어쓰지 않는다. 새 버전이 나오면 파일 끝에 `## vX.Y.Z — 제목`을 추가하고, 그 아래 `### 변경 사항 / 검증 / 결정` 등 필요한 항목을 작성한다. 오기 수정은 해당 버전 아래 정정 근거를 남기거나 최신 버전의 정정 항목에 기록한다. 구현, 실측, 오프라인, 제안 및 미검증을 명시한다. 원본 문서에 적힌 과거 시점의 미검증/예상/권장 문구는 당시 상태를 나타내며 최신 상태와 혼동하지 않는다. 원본의 프로젝트 상대 경로는 프로젝트 루트 기준이며, 이 통합 파일의 위치에서 링크가 직접 연결되지 않을 수 있다.
+
+설치, 실행 명령, 실험 조건, 로그 경로, 분석 및 재현 명령. 과거 버전 명령은 역사적 기록이며 최신 실행은 마지막 해당 버전 섹션을 우선한다.
+
+관련 문서: [00 RAVS 이전 연구 및 기준선 기록](00_Pre_RAVS_Research.md) · [01 RAVS 개발 및 알고리즘 변경 이력](01_Development_History.md) · [03 RAVS 실험 결과 및 검증 이력](03_Experiment_Results.md) · [04 RAVS 연구 계획 및 후속 개발 이력](04_Research_Roadmap.md)
+
+
+---
+
+## v1.0 — R0–R6 캐릭터 보정
+
+> 출처: `RAVS_v1_guide.md`.
+
+### 실제 PIE 실험
+
+1. 원본 프로젝트 백업 후 ZIP 내 Source/Tools/docs를 프로젝트 루트에 덮어쓰기. UE 5.8 Editor target C++ 빌드 (Live Coding보다 Editor 종료 후 전체 빌드 권장). UHT/UBT 오류가 있으면 먼저 수정. 기존 content/config 그대로 사용.
+2. `Lv_LocalRubberbandCompare` 맵. PIE Play As Client, dedicated server, Run Under One Process. 실험 클라이언트 창 focus. Config/DefaultNetworkPrediction.ini: fixed 60Hz, smoothing true, np.DisableSmoothing=0. 기존 실험처럼 frame rate 일정하게 유지 (예: t.MaxFPS 120), 다른 앱 부하/로그 과부하 최소화.
+3. 먼저 G 키로 기존 18회 visual-camera 진단을 실행하여 이전 R0와 유사한 root/visual/camera 및 rollback count를 확인. H/J 등의 기존 실험은 유지. 시작/종료 중 수동 이동/카메라 입력 금지. 이전과 다르면 L 실행 전 계층, 카메라 및 montage/animation parity 점검.
+4. L 키: 전체 560회(7모드 × 16조건 × 5반복), 각 7.5초 + 새 pawn 준비. L 다시 누르면 중지. 전체 시행의 순수 시험 시간 70분, 준비/저장 추가. 모드 순서를 각 조건 반복에 따라 순환. 16조건은 기존 matrix: 정상 0/45/90/135/180°, TX500ms 동일 5각, TX100/250/1000/1200ms 180°, RX500ms 180°, BOTH500ms 180°. 이벤트 타이밍 및 기존 abort 조건 유지. 장시간 로그가 커질 수 있으므로 저장 공간 확보. `Saved/Experiments/LocalRubberbandRavs/<GUID>/` 결과 저장.
+5. 로그 처리:
+```
+python Tools/Ravs/analyze_live.py Saved/Experiments/LocalRubberbandRavs/<GUID>
+```
+`analysis/live_trials.csv`, `live_medians.csv`, `live_paired.csv`, `coverage.csv` 확인. 실제 카메라 좌표 사용. 완료된 trial만 포함. 조건별 5회 coverage, 샘플 dt, timing, role 및 settings 검증. 기존 diagnostic_phases의 visual 열은 native anchor; samples의 visual 열은 actual mesh, native 열은 native anchor. `ravs_*`는 프레임 후처리 관측값이다. event metadata에 실제 파라미터 저장. 분석 스크립트는 기존 로그에 새 컬럼을 모사한 smoke test만 통과했다.
+6. R6 후보는 실제 시험에서 R0 대비 peak camera/visual 50% 및 p99 accel 40% 감소를 지향하되, 정상 환경 추가 보정 0, rollback 및 root 통계 불변(확률적 변동 고려), final offset < .5cm, added offset <= cap, collision/실제 gap, 일정한 fps, 입력 지연 및 역방향 거리 확인. 단순히 peak만 낮아도 gap/반응성이 악화되면 탈락. 완전한 입력-화면 latency, 같은 sim frame root/server 비교 및 주관적 체감은 별도의 시험 필요.
+7. 벽·enemy·점프·이동 플랫폼·teleport·카메라 회전 시험은 이후 추가. 현재 L matrix는 기존 평면 이동/손실 실험이며 이런 상황 자동 시험을 포함하지 않는다. XY-only 정책으로 수직/회전 correction 제외. 장시간 세션이 중단되면 완전한 새 run 권장 (resume 미구현).
+
+### 세부 조정 CVar (시험 시작 전 설정, 매 pawn Configure에서 snapshot)
+
+```
+ravs.Threshold 12
+ravs.MaxOffset 180
+ravs.MaxGap 220
+ravs.TimeScale 1
+ravs.Deadline 0.65
+ravs.Accel 12000
+```
+R6은 TimeScale ×1.25, Accel ×2. 기본값을 바꾸면 R5/R6 모두 영향 받으므로 첫 전체 run은 기본값 사용. 81개 탐색은 offline에서만 진행됨. 실제 PIE 확인 후 threshold, cap, timeScale, acceleration을 순차적으로 조정하고 반복 검증할 것.
+
+
+---
+
+## v1.1 — 자동 PIE Full Suite
+
+> 출처: `RAVS_v1_1_auto_suite.zip / docs/Ravs/AutoSuite.md`.
+
+### 설치와 실행
+
+이 패치는 이미 빌드에 성공한 RAVS v1 프로젝트에 적용하는 증분 패치입니다. 기존 파일을 백업하고 ZIP의 Source 폴더를 프로젝트 루트에 덮어씁니다. UE Editor를 종료한 상태에서 Development_Editor x64 전체 빌드 후 Editor를 실행합니다. 현재 PIE가 없는 상태에서 Output Log의 명령 입력줄에 `Ravs.RunSuite` 를 입력합니다. 다른 맵에 저장되지 않은 변경이 있으면 UE의 저장 확인에 응답해야 합니다. 일반 PIE에는 자동 시작하지 않으며 기존 G/L 수동 모드는 유지됩니다.
+
+명령은 `/Game/SCB/LocalRubberband/Lv_LocalRubberbandCompare`를 열고 임시 PIE 설정(클라이언트 1, 전용 서버, 단일 프로세스, 외부 PIE 네트워크 에뮬레이션 OFF)을 생성합니다. NP 설정은 Fixed 60Hz, smoothing ON, input send count 6, fault limit 6으로 메모리에서 지정하고, 실제 client/server world 설정을 검증합니다. `t.MaxFPS=120`은 상한이지 실제 FPS 보장이 아닙니다. 기존 로그의 `np.DisableSmoothing`은 미등록(-1)이므로 선택 항목으로 취급합니다. 등록된 경우에만 0으로 지정합니다. RAVS CVar는 threshold 12, max offset 180, max gap 220, time scale 1, deadline .65, accel 12000. R6 기존 배율은 그대로 유지합니다. 영구 config를 수정하지 않고, 정상 PIE 종료 시 기존 NP/CVar 값을 복구하도록 설계했습니다.
+
+### 자동 순서
+
+1. 실제 월드 구성, 로컬 autonomous pawn 및 서버 counterpart, 입력 매핑 확인(최대 45초, 2초 안정화). PIE client가 시작되지 않으면 90초 watchdog.
+2. 기존 G 실험 18회: 6조건 × 3반복, R0 + Visual Camera. 기존 자동 pawn 생성·이동·fault schedule·로그 검증을 재사용합니다.
+3. Baseline gate: 각 시행의 2.4~5.5초 카메라 수평 변위, 30개 이상 유효 샘플, 유효율 >=90%, 평균 dt 5~16.7ms. 6조건 각각 3개, 최대 변위 중앙값이 이전 동일 설정 중앙값의 0.25~4배 이내, 정상 조건 3회 모두 rollback=0, fault 조건은 median rollback>0. 엄격한 재현성/동등성 검정이 아니라 실패한 실험을 걸러내기 위한 임시 screening 기준입니다. 실패 시 560회는 시작하지 않습니다.
+4. 기존 L 실험 560회(7모드 × 16조건 × 5반복). 동일 trial quality 검사, 기존 schedule/CSV/network 오류 검사 유지. 기존 모드 및 알고리즘은 수정하지 않습니다.
+5. 112개 모드/조건 그룹에 대해 5개씩 완료 확인, R0 대비 최대 camera XY 변위 중앙값 감소율 요약 생성, 자동 PIE 종료 요청. 실패/사용자 중단에도 로그 유지, status 기록. Stop PIE로 언제든 중단 가능합니다. 중단 후 자동 재개 없음.
+
+총 578회, 실제 시행 시간만 72분 15초, 각 시행 준비 최소 2초 포함 시 약 91분 31초 이상(로딩·저장 추가). 충분한 디스크 공간 확보, 렌더링 창을 최소화하거나 다른 작업으로 부하를 주지 말 것. 실험 중 키보드·마우스 조작 금지.
+
+### 결과
+
+`Saved/Experiments/LocalRubberbandRavsSuite/<GUID>/` 전체를 압축해 전달합니다.
+- `status.txt`: running/complete/stopped 및 종료 사유
+- `settings.txt`: 요청 설정 및 선택 CVar 존재 여부 (실제 NP 설정은 각 trial의 diag_settings에 기록)
+- `trial_metrics.csv`: 시행별 camera peak, sampling interval, valid samples, rollback
+- `baseline_gate.csv`: 조건별 기준 검사 결과
+- `matrix_summary.csv`: 112개 그룹의 camera peak median 및 R0 대비 감소율(전체 완료 시)
+- `Baseline/`, `RAVS/`: 기존 auto_events.csv, samples.csv, mover_rollbacks.csv, simulation_ticks.csv, diagnostic_phases.csv
+
+상세 분석(기존 RAVS v1의 Tools/Ravs/analyze_live.py, numpy/pandas 필요):
+```
+python Tools/Ravs/analyze_live.py Saved/Experiments/LocalRubberbandRavsSuite/<GUID>/RAVS
+```
+자동 요약은 최대 camera 변위 기준입니다. 상세 속도/가속도/jerk/offset 및 paired 분석은 위 스크립트 또는 로그 전달로 진행합니다. 자동 파라미터 변경은 하지 않습니다.
+
+
+---
+
+## v1.2 — 수동 Interactive Demo
+
+> 출처: `RAVS_v1_2_guide.md`.
+
+### 적용
+
+RAVS v1 + v1.1 Auto Suite가 이미 적용된 GE_AIReplication (UE 5.8) 프로젝트용 덮어쓰기 패치입니다. 원본 프로젝트 및 기존 v1.1 파일을 백업하고, 에디터를 종료한 상태에서 ZIP의 `Source` 폴더를 프로젝트 루트에 덮어쓴 뒤 Development Editor / Win64 빌드를 진행합니다. 변경 파일은 `LocalRubberbandComparisonSubsystem.h/.cpp` 두 개뿐입니다. Pawn, RAVS Core, RAVS Component 및 기존 실험 계획 파일은 변경하지 않습니다.
+
+### 실행
+
+PIE를 시작하지 않은 상태에서 Unreal Editor의 Output Log 명령 입력란에 `Ravs.PlayDemo`를 입력합니다. 맵 저장 확인이 나오면 저장 여부를 확인하세요. 기존 v1.1과 동일한 PIE 및 Network Prediction 설정(Fixed 60Hz, smoothing ON, send count 6, fault limit 6, single client + dedicated server in one process, FPS cap 120, RAVS CVars 기본값)을 사용하며, 에디터 네트워크 에뮬레이션은 끕니다. 기본 R6, Visual Camera, 수동 TX 500ms, 자동 손실 OFF, 디버그 마커 OFF입니다. CMC 기본 Pawn의 입력 매핑을 확보한 뒤 서버에서 Mover Pawn으로 전환하고 클라이언트 입력 준비 후 R6을 활성화합니다. HUD가 `RAVS R6`를 표시하면 게임 화면을 클릭하고 이동하세요. 자동 실험을 실행하지 않습니다. 시작이 실패하면 Output Log의 `[RAVS Demo]` 및 `[RAVS Suite]` 메시지를 확인하세요. 공유 startup watchdog은 90초, Pawn 교체 대기는 최대 10초입니다. PIE 종료 시 기존 v1.1 설정 복원 로직을 사용합니다.
+
+| 조작 | 기능 |
+|---|---|
+| WASD / Mouse / Space | 기존 이동 / 시점 / 점프 입력 |
+| 3 | R0 (Mover + Visual Camera) |
+| 4 | R3 (연속 롤백) |
+| 5 | R6 (최적화 후보) |
+| [ / ] | 이전 / 다음 R0~R6 (순환) |
+| T | 즉시 선택된 손실 주입, 진행 중 다시 누르면 취소 |
+| R | 이동 중 자동 손실 ON/OFF (복원 이후 5초 간격, WASD 입력 필요) |
+| Y | TX → RX → BOTH 순환 |
+| U / I | 100, 250, 500, 1000, 1200, 1500ms 중 감소 / 증가 |
+| V | Root(빨강), Native Anchor(파랑), Mitigation Anchor(초록) 마커 |
+| 1 / 2 | 기존 CMC 비교 모드 (새 Pawn으로 교체) |
+| G / L | 기존 수동 자동 실험 시작/취소 (시작 전 WASD 해제) |
+| Stop PIE | 종료 |
+
+R0~R6 간 전환은 기존 Mover Pawn을 유지합니다. 손실 진행 중, 손실 복원 후 750ms 이내 또는 추가 오프셋이 0.5cm 이상일 때는 RAVS 모드 변경을 막습니다. 손실 종류/길이 변경은 손실 중 적용되지 않습니다. 자동 손실은 수동 T와 동일한 선택값을 사용합니다. 실제 주입은 기존 client NetDriver의 packet simulation setting을 사용하며 전송(TX)/수신(RX) 각 방향에 100% 손실을 지정합니다. 원래 설정은 손실 종료/취소, Pawn 교체, PIE 종료 시 복원합니다. 정확한 손실 타이밍은 월드 Tick 및 프레임 상황에 따라 달라집니다.
+
+일반 PIE에서도 비교 맵의 one-process Play As Client 및 Fixed Tick + smoothing ON 환경에서 3/4/5를 사용할 수 있습니다. `Ravs.PlayDemo`가 가장 일관된 실행 방법입니다. G/L 등 기존 실험이 시작되면 수동 RAVS 모드를 종료합니다. 실험 후 3/4/5로 수동 모드를 다시 선택할 수 있습니다. 기존 `Ravs.RunSuite`는 여전히 18+560회 자동 실험용입니다. 두 명령은 PIE가 종료된 상태에서 별도로 실행해야 합니다.
+
+### HUD 및 로그
+
+HUD: 실제 RAVS 모드, Visual Camera, 월드 delta 기반 FPS 추정, 선택 손실 및 현재 client NetDriver TX/RX, 남은 시간, 롤백 콜백 수, 수용한 보정 이벤트 수, 잔여 추정 벡터의 크기, 추가 오프셋 및 상한, 수평 visual-root gap, limit/deadline/blocked 현재 상태, 목표 수렴 시간. 롤백/이벤트/손실 카운트는 모드 변경 시 초기화됩니다. 순간 플래그는 한 프레임 표시일 수 있으므로 상세 판단은 CSV로 하세요. HUD의 `residual`은 Mover 움직임으로부터 추정한 보정량이며 서버의 정확한 예측 오차가 아닙니다. 월드 delta 기반 FPS 역시 렌더링 FPS의 정밀 측정값이 아닙니다.
+
+`Saved/Experiments/LocalRubberbandRavsDemo/<GUID>/`
+
+- `samples.csv`: 기존 위치/속도/카메라/롤백/RAVS 상태 스키마 유지. 같은 수동 세션에서 모드 전환 시 segment가 증가합니다.
+- `mover_rollbacks.csv`: 기존 롤백 콜백 로그.
+- `manual_controls.csv`: 상태 변경을 관찰한 샘플 시점, segment, RAVS 모드, auto loss, 선택 지속시간/방향, burst 상태/횟수, 실제 TX/RX 및 실효 설정. `samples.csv`의 time_s와 같은 시간 기준. 정확한 네트워크 패킷 타임스탬프가 아니라 프레임 단위 관찰 기록입니다.
+
+수동 모드에서 CMC 또는 자동 실험으로 넘어가면 수동 로그를 닫습니다. 새 수동 모드 시작 시 새 GUID가 생성됩니다. 정상적인 PIE 종료 시 버퍼를 flush합니다. 장시간 로그를 쌓을 경우 저장 용량에 주의하세요. CSV 저장 오류는 HUD에 표시됩니다.
+
+### 권장 체감 비교
+
+1. 3(R0), Y로 TX 선택, U/I로 1200ms 설정, R 자동 손실 OFF 확인.
+2. W로 직진하다 T를 누르고 바로 S로 반전. 손실 및 보정이 끝날 때까지 기다림.
+3. 5(R6), 같은 위치/방향/손실로 반복. 마우스를 고정하고 같은 타이밍에 전환하면 비교에 유리합니다.
+4. BOTH 500ms 및 TX 500ms 90도 전환도 각각 R0/R3/R6으로 비교. V를 켜면 실제 위치와 화면 위치가 어긋나는 정도를 확인할 수 있습니다.
+5. 체감이 좋지 않은 상황은 모드, TX/RX/BOTH, 시간, 이동 방향, 벽/점프 여부를 기록하고 로그와 함께 전달하세요.
+
+
+---
+
+## v1.2.1 — 빌드 핫픽스
+
+> 출처: `RAVS_v1_2_1_build_hotfix.zip 및 이전 빌드 오류 기록`.
+
+### 적용
+
+v1.2 적용 상태에서 Editor를 종료하고 핫픽스 ZIP의 `Source`를 덮어쓴 뒤 Development Editor x64 빌드.
+
+
+---
+
+## v2.0 — R7–R10 및 Fast/Detail
+
+> 출처: `RAVS_v2_guide.md`.
+
+### 적용
+
+v1.2.1 핫픽스가 적용된 UE 5.8 GE_AIReplication 프로젝트를 백업하고 ZIP의 Source, Tools, docs를 프로젝트 루트에 덮어쓴다. 에디터 종료 후 Development Editor x64 빌드. 엔진 소스 변경 없음. 기존 프로젝트의 LocalRubberbandMatrixPlan.h 등은 유지한다.
+
+### 실행
+
+PIE를 시작하지 않은 상태에서 Output Log에 한 명령만 입력한다.
+
+- `Ravs.RunFast`: R0/R6/R10 × 6조건 × 3회 = 54회. 약 9~11분 예상.
+- `Ravs.RunDetail`: R0/R6/R7/R8/R9/R10 × 6조건 × 5회 = 180회. 약 29~35분 예상.
+- `Ravs.RunSuite`: 기존 18+560회 전체 실험 유지 (R0~R6).
+- `Ravs.PlayDemo`: R10으로 시작. 3=R0, 4=R3, 5=R6, 6=R10, [/] R0~R10 순환. T/R/Y/U/I/V는 v1.2와 동일.
+
+첫 검증은 RunFast만 실행한다. Fast/Detail은 기존 18회 기준 재현을 생략하나 동일 세션 내 R0를 측정한다. 정상 180도 조건의 롤백은 0회여야 한다. 모든 시행의 설정 확인, 신선한 Pawn, 이동 검사, 네트워크 손실 주입/복원, 콜백 수와 유효 샘플/시간 간격 검사는 유지한다. 기존 120 FPS 상한, 60Hz 시뮬레이션, 손실 시점 2.5초, 전환 2.55초, 입력 해제 5.5초, 종료 7.5초 및 준비 2초 유지. TimeDilation/배속 미사용. 실험 중 입력하지 않는다. Stop PIE로 중단 가능, 자동 재개는 없다.
+
+6조건: N0_A180, TX0250_A180, TX0500_A090, BOTH0500_A180, TX1000_A180, TX1200_A180. 매 반복마다 조건 순서 및 모드 순환 순서를 바꾼다. 빠른 모드는 스크리닝일 뿐 통계적 우월성 검증이 아니다. 1500ms, RX, 직진/45/135도, 벽/점프/전투는 후속 검증에 포함할 필요가 있다. v2 상세는 6개 핵심 조건의 기능별 분석용이고 기존 전체 16조건과 동일하지 않다.
+
+### 로그 및 분석
+
+Fast/Detail: `Saved/Experiments/LocalRubberbandRavsV2/<GUID>/` 전체를 전달. status.txt, settings.txt, trial_metrics.csv, matrix_summary.csv, RAVS/{auto_events.csv,samples.csv,mover_rollbacks.csv}. 내부 진단 및 매 시뮬레이션 틱 CSV는 생략하고 콜백 수는 유지한다. 실제 플레이 샘플은 기존 수준으로 수집. 정확한 내부 상태 원인 분석에는 기존 상세 진단 또는 추가 코드가 필요하다.
+
+```
+python Tools/Ravs/analyze_v2.py "Saved/Experiments/LocalRubberbandRavsV2/<GUID>/RAVS"
+```
+
+numpy/pandas 필요. 완료 시행만 분석, 모드/조건별 중앙값 및 R6 대비 변화율과 coverage를 생성. 실험 자체는 Python 없이 실행 및 저장 가능.
+
+
+---
+
+## v2.1 — R11 및 Micro
+
+> 출처: `RAVS_v2_1_guide.md`.
+
+### 적용
+
+- v2 (`RAVS_v2_fast_suite.zip`) 적용 상태의 GE_AIReplication을 백업합니다.
+- Editor 종료 후 이 패치의 Source, Tools, docs 폴더를 프로젝트 루트에 덮어씁니다. 5개 Source 파일을 교체합니다. UE 5.8 Development Editor x64 전체 빌드.
+- PIE가 시작되지 않은 상태에서 Output Log 명령: `Ravs.RunMicro`.
+- R10/R11 × N0_A180, TX0250_A180, TX0500_A090, TX1200_A180 × 3회 = 24회. 각 시행 7.5초, 준비 약 2초. 기존 실측 514.638초/54 × 24 = 228.73초(3분49초); 시작/종료 별도. 실제 신규 엔진 시간 미검증.
+- 기존 RAVS suite 설정 자동 적용, 경량 로그, 교차 순서, 완료 후 PIE 종료/설정 복원 경로 재사용. 정상 통신의 롤백 검사 및 표본 검사 유지.
+- 결과: Saved/Experiments/LocalRubberbandRavsV21/<GUID>/ (status.txt, settings.txt, trial_metrics.csv, matrix_summary.csv, RAVS/auto_events.csv, samples.csv, mover_rollbacks.csv). GUID 폴더 전체를 압축. Micro matrix_summary는 R10 기준.
+- `Ravs.RunConfirm`은 R0/R10/R11 × 기존 6조건 × 3 = 54회 (약 9분). Micro 성공 이후에만 실행. 기존 RunFast(54, R0/6/10), RunDetail(180, R0/6/7/8/9/10), RunSuite(578)는 유지. RunDetail은 R11 기능별 비교가 아님.
+- `Ravs.PlayDemo` 시작 모드 R11. 6키 R10, 그 상태에서 ] 키 R11, [ 키 R10. 3키 R0, 5키 R6. T 손실, R 자동, Y 방향, U/I 기간, V 위치 마커. 기존 모드 전환 안전조건 유지.
+
+### 재현
+
+프로젝트 루트에서 C++17 컴파일러로 `g++ -std=c++17 -O2 Tools/Ravs/replay_v21.cpp -o replay_v21` 실행. 인자 없이 실행하면 합성 및 계획 테스트. `python Tools/Ravs/replay_v21_search.py Trials.zip ./replay_v21 Tools/Ravs/results_v21` (numpy, pandas). 기존 ZIP 내부 RAVS/samples.csv 구조 사용.
+실제 새 결과: `python Tools/Ravs/analyze_v21.py "Saved/Experiments/LocalRubberbandRavsV21/<GUID>/RAVS"`.
+- 2.4~5.5초 수평 이동, 실제 dt 이용; sampling/coverage, median, gap, acceleration, jerk, final offset 확인.
+- Micro에는 R0가 없으며 R10 상대 비교. 90도에서 accepted 증가만으로 성공이라 판정하지 않음. peak/jerk/gap 악화, 250ms 과보정, 1200ms 최악 시행 확인. 목표: 정상 보정 0, 최대 추가 180 이하, 최종 0, 90도 peak 8cm 이하, 250ms extra 25cm 이하, 1200ms peak 90cm 이하(연구 목표이지 달성 보장 아님).
+
+
+---
+
+## v2.2 — R12 독립 카메라
+
+> 출처: `RAVS_v2_2_guide.md`.
+
+### 설치 및 실행
+
+기존 v2.1이 적용된 GE_AIReplication 프로젝트를 백업하고 ZIP의 Source, Tools, docs를 루트에 덮어씁니다. UE Editor 종료 상태에서 Development Editor x64 전체 빌드. Editor를 열고 PIE 시작 전 Output Log에 `Ravs.RunCameraMicro` 입력. 기존 `Ravs.RunMicro`는 R10/R11 비교를 보존합니다.
+
+- `Ravs.RunCameraMicro`: R10/R12, 정상 180°, TX 500ms 90°, BOTH 500ms 180°, TX 1200ms 180°, 조건별 3회, 24회. 예상 약 3분 49초 (기존 실측 시행 시간 기준), 시작/종료 별도. 설정 및 PIE 실행/종료 자동.
+- `Ravs.RunCameraConfirm`: R0/R10/R12, 기존 집중 6조건, 3회, 54회. Micro 통과 후만 사용.
+- `Ravs.PlayDemo`: R12 기본. 3=R0, 4=R3, 5=R6, 6=R10, 7=R12, [/] 순환 R0~R12. T 즉시 손실, R 자동 손실, Y TX/RX/BOTH, U/I 지속 시간, V 마커. 모드 전환은 캐릭터 및 카메라 오프셋 수렴 후 가능.
+- 기존 RunSuite, RunFast, RunDetail, RunMicro, RunConfirm 유지.
+
+### 로그 및 분석
+
+결과 `Saved/Experiments/LocalRubberbandRavsV22/<GUID>/` 전체 ZIP 전달. status/settings/trial_metrics/matrix_summary 및 RAVS의 samples/auto_events/mover_rollbacks.
+
+```
+python Tools/Ravs/analyze_v22.py "Saved/Experiments/LocalRubberbandRavsV22/<GUID>"
+```
+NumPy, pandas 필요. analysis_v22에 시행별/조건별/비교/peak_frame_diagnostics.csv 생성. 기존 v2.1 로그로 호환 검증. 주요 신규 CSV 필드: safety_projection_x/y(캐릭터 R7~R10/R12 V2 최종 gap projection만, soft saturation 및 다른 snap은 제외), base_camera_x/y/z, camera_ravs_offset_x/y, accepted/limited/blocked, residual_x/y, camera_calc_frame/sample_engine_frame. 실제 카메라 위치는 PlayerCameraManager 기록, base+offset은 CalcCamera에서 계산한 값. 프레임 차이 및 불일치 검사를 확인. 샘플 시점이 달라질 수 있으므로 지표를 강제적인 물리 인과관계로 해석하지 않음. 최소 필요 캐릭터 이동량 계산은 기본 maxGap 220cm 가정. Jerk는 시간 간격 기반 수치 미분이며 보정만의 Jerk와 정상 이동 Jerk를 정확히 분리한 것은 아님.
+
+
+---
+
+## v2.3 — R13 Quintic 복구
+
+> 출처: `RAVS_v2_3_guide.md`.
+
+### 적용
+
+- v2.2 적용 프로젝트를 백업하고 Editor를 종료합니다. ZIP의 Source, Tools, docs를 프로젝트 루트에 덮어씁니다. 엔진 소스 수정 불필요.
+- Development Editor x64 빌드 후 Editor Output Log (PIE 미실행 상태)에서 `Ravs.RunCameraNano` 실행.
+- 12회: TX 1000/1200ms · 180°, R12/R13, 각 3회. 기존 7.5초 trial + 약 2.03초 준비 유지. 예상 약 114초 + PIE 시작/종료. 교차 배치.
+- `Saved/Experiments/LocalRubberbandRavsV23/<GUID>/` 전체를 압축하여 분석에 사용. status.txt가 complete인지 확인.
+
+### 명령어
+
+| 명령어 | 구성 |
+|---|---|
+| Ravs.RunCameraNano | R12/R13 × TX1000/TX1200 × 3 = 12 |
+| Ravs.RunRecoveryMicro | R12/R13 × 정상, TX500/90°, BOTH500/180°, TX1200/180° × 3 = 24 |
+| Ravs.RunRecoveryConfirm | R0/R12/R13 × 기존 6조건 × 3 = 54 |
+| Ravs.PlayDemo | 수동 R13 시작, 7 R12, 8 R13, [/] 순환 0~13, 기존 T/R/Y/U/I/V 유지 |
+| Ravs.RunCameraMicro / Ravs.RunCameraConfirm | 기존 R10/R12 실험 유지 |
+| Ravs.RunMicro / Ravs.RunConfirm / Ravs.RunFast / Ravs.RunDetail / Ravs.RunSuite | 기존 비교군 유지 |
+
+### 로그
+
+기존 모든 샘플 필드 유지, 추가: camera_recovery_rate_x/y, camera_recovery_accel_x/y, camera_recovery_age_s, camera_recovery_duration_s, camera_correction_eligible. R12는 복구 미분 상태가 없으므로 NA. R13 rate/accel은 계획 궤적 상태이며, 최종 카메라 실측 속도/가속도 아님. ravs_camera_settings 이벤트에 실제 카메라 설정 기록. 기존 camera_calc_frame/sample_engine_frame과 base_camera 및 camera_ravs_offset 유지.
+
+
+---
+
+## v2.4 — R14 Motion-Aware 복구
+
+> 출처: `RAVS_v2_4_guide.md`.
+
+### 설치 / 실행
+
+- v2.3이 적용된 프로젝트를 백업하고 Editor를 닫은 뒤 ZIP의 Source, Tools, docs를 프로젝트 루트에 덮어쓴다.
+- Development Editor x64 빌드. UE 5.8 전체 컴파일과 PIE는 이 패치 제작 환경에서 수행하지 못했다.
+- PIE 미실행 상태의 Output Log에서 `Ravs.RunMotionNano` 실행. TX 1000/1200 ms, 180° turn, R13/R14 각각 3회 (12회, 기존 실측 기준 약 1분 54초 + PIE 준비/종료).
+- 결과: `Saved/Experiments/LocalRubberbandRavsV24/<GUID>/` 전체 압축. status.txt, settings.txt, trial_metrics.csv, matrix_summary.csv, RAVS/{auto_events,samples,mover_rollbacks}.csv 포함.
+- Nano 통과 후에만 `Ravs.RunMotionMicro` (R13/R14, 정상 180°, TX500 90°, BOTH500 180°, TX1200 180°, 각 3회, 24회, 약 4분).
+- 최종 R14 후보 확인: `Ravs.RunMotionConfirm` (R0/R10/R12/R14, 정상 180°, TX250 180°, TX500 90°, BOTH500 180°, TX1000 180°, TX1200 180°, 각 3회, 72회, 약 11분 26초 + 준비/종료). R14가 실패하면 R13 또는 R12를 보존하고 기존 `Ravs.RunRecoveryConfirm` 등을 사용한다. 이 프로필은 R14 전용이며 자동 채택을 하지 않는다.
+- 기존 명령의 비교군/프로필은 변경하지 않았다. `Ravs.PlayDemo`는 R14로 시작; 7=R12, 8=R13, 9=R14, [ / ] = R0~R14 순환. 손실 조작 T/R/Y/U/I, V 마커 유지.
+
+
+---
+
+## v2.4 (Micro 회귀 검증) — 동일 코드의 후속 실행
+
+> 출처: `RAVS_v241_analysis 및 기존 실험 기록`.
+
+### 실행
+
+기존 v2.4의 `Ravs.RunMotionMicro` 실행. 정상, TX500/90°, BOTH500/180°, TX1200/180° 각 3회 × R13/R14 = 24회.
+
+
+---
+
+## v2.4.2 — 최종 90회 종합 검증
+
+> 출처: `RAVS_v2_4_2_guide.md`.
+
+### 설치와 실행
+
+기존 v2.4 패치가 적용된 프로젝트 전용 증분 패치입니다. 프로젝트 백업 후 Unreal Editor를 종료하고 ZIP의 Source, Tools, docs를 프로젝트 루트에 덮어쓰세요. Development Editor x64 빌드 후 PIE 미실행 상태에서 Output Log에 다음을 입력합니다.
+
+```
+Ravs.RunFinalConfirm
+```
+
+새 프로필 13은 R0/R10/R12/R13/R14 비교용입니다. 기존 `Ravs.RunMotionConfirm` (72회), `Ravs.RunMotionNano`, `Ravs.RunMotionMicro`, 기타 실험 및 수동 플레이 명령은 그대로 유지됩니다. 기존 자동 설정(PIE client 1 + dedicated server, single process, Fixed Tick 60Hz, Mover smoothing ON, Visual Camera, 최대 FPS 120, 자체 손실 주입)과 시행 시간(7.5초, 손실 2.5초부터, 방향전환 2.55초, 입력 종료 5.5초)을 재사용합니다. 게임 배속, 알고리즘 또는 맵 변경은 없습니다.
+
+### 실험 매트릭스
+
+|조건|R0|R10|R12|R13|R14|
+|---|---:|---:|---:|---:|---:|
+|정상 통신 180°|3|3|3|3|3|
+|TX 250ms 180°|3|3|3|3|3|
+|TX 500ms 90°|3|3|3|3|3|
+|BOTH 500ms 180°|3|3|3|3|3|
+|TX 1000ms 180°|3|3|3|3|3|
+|TX 1200ms 180°|3|3|3|3|3|
+
+5개 알고리즘 × 6개 조건 × 3회 = 90회. 기존 실측 시행당 약 9.53초 기준 14분 18초 + PIE 시작/종료 및 preflight 시간. 한 조건을 한 블록으로 5개 모드를 실행하고, 반복마다 조건 시작점과 모드 순서를 순환합니다. 각 조건에서 각 모드가 서로 다른 세 순서 위치를 차지합니다. 이는 고정 순서 편향을 줄이는 방식이지 무작위화나 완전한 순서 균형화는 아닙니다. 실제 일정은 Tools/Ravs/final_schedule.csv에 포함됩니다.
+
+### 로그 및 완료 판정
+
+`Saved/Experiments/LocalRubberbandRavsFinal/<GUID>/` 전체를 압축하여 전달하세요.
+- status.txt: status=complete, reason=focused_trials_complete
+- settings.txt: profile=13(키 이름 focused_profile), planned_trials=90 및 조건/모드/반복/설정 기록
+- trial_metrics.csv: 90개 완료 시행
+- matrix_summary.csv: 30개 조합의 3회 중앙값 및 R0 기준 최대 카메라 이동량 감소율
+- RAVS/auto_events.csv, samples.csv, mover_rollbacks.csv: 기존 경량 로그. run_start detail은 RAVS_FINAL_90x7.5s
+
+기존 런타임 검증(설정, 정상 통신 롤백 없음, 샘플링, 파일 기록, 각 조합 3회 완료)을 재사용합니다. 실패/취소 시 로그를 보존하지만 자동 이어하기는 없습니다. 실험 완료는 성능 우수 또는 제품 안전성 보장을 의미하지 않습니다.
+
+### 분석
+
+Python numpy/pandas가 설치된 환경에서 프로젝트 루트 기준:
+```
+python Tools/Ravs/analyze_final.py "<GUID 폴더>" --out analysis_final
+```
+기존 분석의 2.4~5.5초 수평 위치 기반 측정 정의를 유지합니다. 신규 프로필은 정확한 시행 순서, 조건 라벨, 완료 이벤트 수 및 status.txt까지 확인합니다. 불완전한 90회 실행은 부분 분석을 남기더라도 종료코드 오류로 표시합니다. R0 기준 `comparison_vs_R0.csv`, R14 대 R13 직접 비교 `R14_vs_R13.csv`, `dispersion.csv`, `coverage_status.txt`, `expected_schedule.csv` 및 기존 live_trials/live_medians/live_paired/coverage/peak_frame_diagnostics를 생성합니다. 비교율은 양수=감소이며 기준이 0이면 정의되지 않습니다. 반복 번호 비교는 순서상 대응이며 동일한 네트워크 트레이스를 뜻하지 않습니다.

@@ -60,6 +60,8 @@ private:
     bool SuiteSettingsValid() const;
 
     bool bRavsRun=false, bPrevL=false;
+    int32 FocusedProfile=0; // 0 legacy, 1 fast, 2 detailed, 3 micro, 4 confirm, 5 camera micro, 6 camera confirm, 7 nano, 8 recovery micro, 9 recovery confirm, 10 motion nano, 11 motion micro, 12 motion confirm, 13 final confirm
+    bool IsFocused() const { return FocusedProfile!=0 && bRavsRun; }
     int32 RavsMode() const;
     int32 MatrixIndex() const;
     bool bDiagnostic=false, bDiagCamera=false, bPrevH=false, bPrevG=false;
@@ -74,6 +76,19 @@ private:
     void CaptureCMCContexts(APlayerController* PC);
     void RestoreCMCContexts(APlayerController* PC);
     void StartBurst();
+    // Interactive presentation lab, independent of the scripted runner.
+    bool TickDemoBootstrap(APlayerController* PC, double Now);
+    bool ApplyManualRavs(APawn* Pawn, int32 Mode, double Now);
+    bool CanChangeManualMode(APawn* Pawn) const;
+    void StopManualRavs();
+    bool bManualRavs=false, bManualModePending=false;
+    int32 ManualMode=0, ManualLossIndex=2, ManualLossDirection=0; // 500 ms, TX
+    double ManualSwitchAfter=0.;
+    bool bPrev4=false, bPrev5=false, bPrev6=false, bPrev7=false, bPrev8=false, bPrev9=false, bPrevT=false, bPrevY=false, bPrevU=false, bPrevI=false;
+    bool bPrevLeftBracket=false, bPrevRightBracket=false;
+    FString PendingManualRows, LastManualControlState;
+    TWeakObjectPtr<APawn> ManualRavsPawn;
+    void RecordManualControls(double Now);
     bool StartAutoRun(APlayerController* PC, double Now, bool bCleanOnly, bool bResearchOnly=false, bool bMatrixOnly=false, bool bDiagOnly=false, bool bFollowVisual=false);
     bool StartAutoTrial(APlayerController* PC, int32 Mode, double Now);
     bool TickAutoRun(APlayerController* PC, APawn* Pawn, double Now);

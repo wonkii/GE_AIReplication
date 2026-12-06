@@ -2,6 +2,7 @@
 #include "LocalRubberbandAutoPlan.h"
 #include "LocalRubberbandResearchPlan.h"
 #include "LocalRubberbandMatrixPlan.h"
+#include "RavsFocusedPlan.h"
 #include "MoverDataModelTypes.h"
 #include "NetworkPredictionWorldManager.h"
 #include "Backends/MoverNetworkPredictionLiaison.h"
@@ -41,6 +42,7 @@
 #include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 #include <type_traits>
+#include <cstring>
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
@@ -71,10 +73,11 @@ TStatId ULocalRubberbandComparisonSubsystem::GetStatId() const
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
 namespace
 {
-    // Explicit editor-only opt-in; ordinary PIE and manual G/L remain unchanged.
+    // Explicit editor-only launch; shared settings for suite and interactive demo.
     APawn* FindComparisonServerPawn(APawn* ClientPawn);
-    bool bSuiteArmed=false, bSuiteClaimed=false;
+    bool bSuiteArmed=false, bSuiteClaimed=false, bDemoLaunch=false;
     double SuiteArmedAt=0.;
+    int32 LaunchFocusedProfile=0;
     FDelegateHandle SuiteEndPIE;
     FTSTicker::FDelegateHandle SuiteWatchdog;
     TStrongObjectPtr<ULevelEditorPlaySettings> SuitePlaySettings;
@@ -90,7 +93,7 @@ namespace
             if (Entry.Present) if (auto* Var=IConsoleManager::Get().FindConsoleVariable(Entry.Name)) Var->Set(Entry.Old,Entry.Priority);
         bSuiteCVarsApplied=false;
         if (SuiteOldNP.IsSet()) { GetMutableDefault<UNetworkPredictionSettingsObject>()->Settings=SuiteOldNP.GetValue(); SuiteOldNP.Reset(); }
-        bSuiteArmed=bSuiteClaimed=false;
+        bSuiteArmed=bSuiteClaimed=bDemoLaunch=false; LaunchFocusedProfile=0;
         SuitePlaySettings.Reset();
     }
     bool ApplySuiteCVars()
@@ -113,7 +116,7 @@ namespace
         for (const auto& Entry:SuiteCVars) if (Entry.Present && !FMath::IsNearlyEqual(IConsoleManager::Get().FindConsoleVariable(Entry.Name)->GetFloat(),Entry.Desired,.001f)) return false;
         return true;
     }
-    void StartRavsSuite()
+    void StartRavsSession(bool bDemo,int32 Profile=0)
     {
         if (!GEditor || bSuiteArmed || GEditor->PlayWorld || GEditor->GetPlaySessionRequest().IsSet())
         { UE_LOG(LogTemp,Warning,TEXT("[RAVS Suite] Stop existing PIE/request first.")); return; }
@@ -138,8 +141,8 @@ namespace
         Settings->SetPlayNetMode(PIE_Client); Settings->SetPlayNumberOfClients(1); Settings->SetRunUnderOneProcess(true);
         // PIE_Client itself creates a dedicated server. No additional standalone server.
         Settings->bLaunchSeparateServer=false; Settings->NetworkEmulationSettings.bIsNetworkEmulationEnabled=false;
-        Settings->ClientFixedFPS.Reset(); Settings->ServerFixedFPS=0; Settings->GameGetsMouseControl=false;
-        bSuiteArmed=true; bSuiteClaimed=false; SuiteArmedAt=FPlatformTime::Seconds();
+        Settings->ClientFixedFPS.Reset(); Settings->ServerFixedFPS=0; Settings->GameGetsMouseControl=bDemo;
+        bSuiteArmed=true; bSuiteClaimed=false; bDemoLaunch=bDemo; LaunchFocusedProfile=Profile; SuiteArmedAt=FPlatformTime::Seconds();
         if (SuiteEndPIE.IsValid()) FEditorDelegates::EndPIE.Remove(SuiteEndPIE);
         SuiteEndPIE=FEditorDelegates::EndPIE.AddLambda([](bool){ RestoreSuiteGlobals(); });
         if (SuiteWatchdog.IsValid()) FTSTicker::GetCoreTicker().RemoveTicker(SuiteWatchdog);
@@ -155,8 +158,40 @@ namespace
         Params.WorldType=EPlaySessionWorldType::PlayInEditor; Params.SessionDestination=EPlaySessionDestinationType::InProcess;
         Params.EditorPlaySettings=Settings;
         GEditor->RequestPlaySession(Params);
-        UE_LOG(LogTemp,Display,TEXT("[RAVS Suite] Requested PIE: baseline 18 then matrix 560."));
+        UE_LOG(LogTemp,Display,TEXT("[RAVS] Requested PIE: %s"),bDemo?TEXT("interactive R14 demo"):Profile==1?TEXT("V2 fast 54"):Profile==2?TEXT("V2 detail 180"):Profile==3?TEXT("V2.1 micro 24"):Profile==4?TEXT("V2.1 confirm 54"):Profile==5?TEXT("V2.2 camera micro 24"):Profile==6?TEXT("V2.2 camera confirm 54"):Profile==7?TEXT("V2.3 nano 12"):Profile==8?TEXT("V2.3 recovery micro 24"):Profile==9?TEXT("V2.3 recovery confirm 54"):Profile==10?TEXT("V2.4 motion nano 12"):Profile==11?TEXT("V2.4 motion micro 24"):Profile==12?TEXT("V2.4 motion confirm 72"):Profile==13?TEXT("V2.4.2 final confirm 90"):TEXT("baseline 18 then matrix 560"));
     }
+    void StartRavsSuite() { StartRavsSession(false); }
+    void StartRavsFast() { StartRavsSession(false,1); }
+    void StartRavsDetail() { StartRavsSession(false,2); }
+    FAutoConsoleCommand FastStartCommand(TEXT("Ravs.RunFast"),TEXT("V2 focused screening: 54 trials, no repeated legacy baseline."),FConsoleCommandDelegate::CreateStatic(&StartRavsFast));
+    FAutoConsoleCommand DetailStartCommand(TEXT("Ravs.RunDetail"),TEXT("V2 focused ablation: 180 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsDetail));
+    void StartRavsMicro() { StartRavsSession(false,3); }
+    void StartRavsConfirm() { StartRavsSession(false,4); }
+    FAutoConsoleCommand MicroStartCommand(TEXT("Ravs.RunMicro"),TEXT("V2.1 R10/R11, 24 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsMicro));
+    FAutoConsoleCommand ConfirmStartCommand(TEXT("Ravs.RunConfirm"),TEXT("V2.1 R0/R10/R11, 54 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsConfirm));
+    void StartRavsCameraMicro() { StartRavsSession(false,5); }
+    void StartRavsCameraConfirm() { StartRavsSession(false,6); }
+    void StartRavsCameraNano() { StartRavsSession(false,7); }
+    void StartRavsRecoveryMicro() { StartRavsSession(false,8); }
+    void StartRavsRecoveryConfirm() { StartRavsSession(false,9); }
+    void StartRavsMotionNano() { StartRavsSession(false,10); }
+    void StartRavsMotionMicro() { StartRavsSession(false,11); }
+    void StartRavsMotionConfirm() { StartRavsSession(false,12); }
+    void StartRavsFinalConfirm() { StartRavsSession(false,13); }
+    FAutoConsoleCommand MotionNanoCommand(TEXT("Ravs.RunMotionNano"),TEXT("R13/R14 comparison, 12 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsMotionNano));
+    FAutoConsoleCommand MotionMicroCommand(TEXT("Ravs.RunMotionMicro"),TEXT("R13/R14 regression screening, 24 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsMotionMicro));
+    FAutoConsoleCommand MotionConfirmCommand(TEXT("Ravs.RunMotionConfirm"),TEXT("R0/R10/R12/R14 comparison, 72 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsMotionConfirm));
+    FAutoConsoleCommand FinalConfirmCommand(TEXT("Ravs.RunFinalConfirm"),TEXT("R0/R10/R12/R13/R14 final comparison, 90 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsFinalConfirm));
+    FAutoConsoleCommand CameraNanoCommand(TEXT("Ravs.RunCameraNano"),TEXT("R12/R13 recovery comparison, 12 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsCameraNano));
+    FAutoConsoleCommand RecoveryMicroCommand(TEXT("Ravs.RunRecoveryMicro"),TEXT("R12/R13 regression screening, 24 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsRecoveryMicro));
+    FAutoConsoleCommand RecoveryConfirmCommand(TEXT("Ravs.RunRecoveryConfirm"),TEXT("R0/R12/R13 confirmation, 54 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsRecoveryConfirm));
+    FAutoConsoleCommand CameraMicroCommand(TEXT("Ravs.RunCameraMicro"),TEXT("R10/R12 camera comparison, 24 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsCameraMicro));
+    FAutoConsoleCommand CameraConfirmCommand(TEXT("Ravs.RunCameraConfirm"),TEXT("R0/R10/R12 camera confirmation, 54 trials."),FConsoleCommandDelegate::CreateStatic(&StartRavsCameraConfirm));
+    void StartRavsDemo() { StartRavsSession(true); }
+    FAutoConsoleCommand DemoStartCommand(TEXT("Ravs.PlayDemo"),TEXT("Open comparison map and launch manual RAVS R14 in one-process client PIE."),FConsoleCommandDelegate::CreateStatic(&StartRavsDemo));
+    constexpr double ManualLossSeconds[]={.1,.25,.5,1.,1.2,1.5};
+    constexpr int32 ManualLossCount=UE_ARRAY_COUNT(ManualLossSeconds);
+    const TCHAR* ManualLossName(int32 Direction) { return Direction==0?TEXT("TX"):Direction==1?TEXT("RX"):TEXT("BOTH"); }
     FAutoConsoleCommand SuiteStartCommand(TEXT("Ravs.RunSuite"),TEXT("Open comparison map and run guarded baseline + RAVS matrix in PIE."),FConsoleCommandDelegate::CreateStatic(&StartRavsSuite));
 
     ULocalRubberbandMovementComponent* CMC(APawn* P)
@@ -218,6 +253,7 @@ void ULocalRubberbandComparisonSubsystem::RestoreCMCContexts(APlayerController* 
 
 void ULocalRubberbandComparisonSubsystem::RestoreNetwork()
 {
+    if (bBurst && bManualRavs && !bAutoRun) ManualSwitchAfter=FPlatformTime::Seconds()+.75;
     if (bBurst && BurstDriver.IsValid()) BurstDriver->SetPacketSimulationSettings(OriginalSettings);
     bBurst = false;
     BurstDriver.Reset();
@@ -229,13 +265,61 @@ void ULocalRubberbandComparisonSubsystem::StartBurst()
     if (!Driver || bBurst) return;
     OriginalSettings = Driver->PacketSimulationSettings;
     FPacketSimulationSettings Fault = OriginalSettings;
-    Fault.PktLoss = 100;
-    Fault.PktIncomingLoss = 100;
+    const bool bManual=bManualRavs && !bAutoRun;
+    Fault.PktLoss = !bManual || ManualLossDirection!=1 ? 100 : 0;
+    Fault.PktIncomingLoss = !bManual || ManualLossDirection!=0 ? 100 : 0;
     BurstDriver = Driver;
     Driver->SetPacketSimulationSettings(Fault);
     bBurst = true;
-    BurstEnd = FPlatformTime::Seconds() + LocalRubberbandAutoPlan::FaultDuration;
+    BurstEnd = FPlatformTime::Seconds() + (bManual?ManualLossSeconds[ManualLossIndex]:LocalRubberbandAutoPlan::FaultDuration);
     ++BurstCount;
+    if (bManual && (Driver->PacketSimulationSettings.PktLoss!=Fault.PktLoss || Driver->PacketSimulationSettings.PktIncomingLoss!=Fault.PktIncomingLoss))
+    { RestoreNetwork(); bAuto=false; Notice=TEXT("Manual loss application failed"); }
+}
+
+bool ULocalRubberbandComparisonSubsystem::CanChangeManualMode(APawn* Pawn) const
+{
+    if (bBurst || FPlatformTime::Seconds()<ManualSwitchAfter) return false;
+    if (const auto* MP=Cast<ALocalRubberbandMoverPawn>(Pawn))
+        return MP->GetRavs()->GetOutput().offset.len()<.5 && MP->GetCameraRavsOutput().offset.len()<.5;
+    return true;
+}
+
+bool ULocalRubberbandComparisonSubsystem::ApplyManualRavs(APawn* Pawn,int32 Mode,double Now)
+{
+    auto* MP=Cast<ALocalRubberbandMoverPawn>(Pawn);
+    if (!MP || !MP->IsComparisonReady() || !HasNP(MP) || !MP->IsLocallyControlled() || MP->GetLocalRole()!=ROLE_AutonomousProxy) return false;
+    auto* NP=GetWorld()->GetSubsystem<UNetworkPredictionWorldManager>();
+    if (!NP || NP->GetSettings().PreferredTickingPolicy!=ENetworkPredictionTickingPolicy::Fixed || !NP->GetSettings().bEnableFixedTickSmoothing)
+    { Notice=TEXT("Manual RAVS requires fixed tick and smoothing ON; use Ravs.PlayDemo from editor"); return false; }
+    auto* M=MP->FindComponentByClass<UMoverComponent>();
+    if (!M || M->SmoothingMode!=EMoverSmoothingMode::VisualComponentOffset) { Notice=TEXT("Manual RAVS requires Mover VisualComponentOffset"); return false; }
+    if (!MP->SetDiagnosticCameraFollow(true)) { Notice=TEXT("Manual RAVS camera attach failed"); return false; }
+    if (!bManualRavs)
+    {
+        FlushTelemetry(); ResetTelemetry(); TelemetryPath.Reset(); PendingRows.Reset(); PendingEvents.Reset(); PendingManualRows.Reset(); LastManualControlState.Reset(); bWriteFailed=false; SegmentId=0;
+        bAuto=false;
+    }
+    else { FlushTelemetry(); ResetTelemetry(); }
+    MP->SetResearchIntent(false,FVector::ZeroVector);
+    MP->ConfigureRavs(Mode);
+    if (MP->GetRavs()->GetMode()!=Mode) { Notice=TEXT("RAVS mode activation failed"); return false; }
+    bManualRavs=true; bManualModePending=false; ManualRavsPawn=MP; ManualMode=Mode; RequestedMode=3;
+    NextBurst=Now+5.; BurstCount=0; LastManualControlState.Reset();
+    Notice=FString::Printf(TEXT("Manual R%d | visual camera"),Mode);
+    UE_LOG(LogTemp,Display,TEXT("[RAVS Demo] Manual R%d active on %s"),Mode,*MP->GetName());
+    return true;
+}
+
+void ULocalRubberbandComparisonSubsystem::StopManualRavs()
+{
+    if (bManualRavs)
+    {
+        RestoreNetwork();
+        if (auto* MP=Cast<ALocalRubberbandMoverPawn>(ManualRavsPawn.Get())) MP->ConfigureRavs(0);
+        FlushTelemetry(); ResetTelemetry(); TelemetryPath.Reset(); PendingRows.Reset(); PendingEvents.Reset(); PendingManualRows.Reset(); LastManualControlState.Reset(); bWriteFailed=false; SegmentId=0;
+    }
+    bManualRavs=false; bManualModePending=false; ManualRavsPawn.Reset(); ManualSwitchAfter=0.;
 }
 
 bool ULocalRubberbandComparisonSubsystem::SwitchPawn(APlayerController* PC, bool bWantMover)
@@ -381,15 +465,50 @@ void ULocalRubberbandComparisonSubsystem::FinishSuite(bool bSuccess,const TCHAR*
     if (GEditor && FCString::Strcmp(Reason,TEXT("pie_ended"))!=0) GEditor->RequestEndPlayMap();
 }
 
+bool ULocalRubberbandComparisonSubsystem::TickDemoBootstrap(APlayerController* PC,double Now)
+{
+    if (!bDemoLaunch || !bSuiteArmed || bSuiteClaimed) return false;
+    bAuto=false; bShowMarkers=false;
+    if (GEngine) GEngine->AddOnScreenDebugMessage(912342,.25f,FColor::Yellow,TEXT("RAVS Demo: waiting for client, input and Mover pawn"));
+    if (bSwitching && Now>=SwitchDeadline)
+    { UE_LOG(LogTemp,Error,TEXT("[RAVS Demo] Pawn switch timed out")); if (GEditor) GEditor->RequestEndPlayMap(); return true; }
+    APawn* P=PC?PC->GetPawn():nullptr;
+    if (!PC || !PC->IsLocalController() || !P || !P->IsLocallyControlled() || P->GetLocalRole()!=ROLE_AutonomousProxy || !SuiteSettingsValid() || !FindComparisonServerPawn(P)) return true;
+    if (CMC(P))
+    {
+        if (!bSwitching && HasAutoMovementKeys(PC))
+        {
+            CaptureCMCContexts(PC);
+            if (bContextsSaved && SwitchPawn(PC,true)) RequestedMode=3;
+        }
+        return true;
+    }
+    auto* MP=Cast<ALocalRubberbandMoverPawn>(P);
+    if (!MP || !MP->IsComparisonReady()) return true;
+    if (ObservedPawn.Get()!=P)
+    { ObservedPawn=P; RestoreCMCContexts(PC); RestoreNetwork(); bSwitching=false; }
+    if (!HasAutoMovementKeys(PC)) return true;
+    if (!ApplyManualRavs(P,14,Now)) return true;
+    bSuiteClaimed=true; // cancels the shared startup watchdog, not the suite runner
+    return false;
+}
+
 bool ULocalRubberbandComparisonSubsystem::TickSuite(APlayerController* PC,APawn* Pawn,double Now)
 {
+    if (bDemoLaunch) return false;
     if (SuiteStage==0 && bSuiteArmed && !bSuiteClaimed)
     {
-        bSuiteClaimed=true; SuiteStage=1; SuiteWaitStart=Now; bAuto=false; RestoreNetwork();
-        SuitePath=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("Experiments/LocalRubberbandRavsSuite"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
+        bSuiteClaimed=true; FocusedProfile=LaunchFocusedProfile; SuiteStage=FocusedProfile?3:1; SuiteWaitStart=Now; bAuto=false; RestoreNetwork();
+        SuitePath=FPaths::Combine(FPaths::ProjectSavedDir(),FocusedProfile==13?TEXT("Experiments/LocalRubberbandRavsFinal"):FocusedProfile>=10?TEXT("Experiments/LocalRubberbandRavsV24"):FocusedProfile>=7?TEXT("Experiments/LocalRubberbandRavsV23"):FocusedProfile>=5?TEXT("Experiments/LocalRubberbandRavsV22"):FocusedProfile>=3?TEXT("Experiments/LocalRubberbandRavsV21"):FocusedProfile?TEXT("Experiments/LocalRubberbandRavsV2"):TEXT("Experiments/LocalRubberbandRavsSuite"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
         if (!IFileManager::Get().MakeDirectory(*SuitePath,true) || !FFileHelper::SaveStringToFile(TEXT("status=running\n"),*FPaths::Combine(SuitePath,TEXT("status.txt"))) || !FFileHelper::SaveStringToFile(TEXT("stage,trial,condition,camera_peak_cm,mean_dt_ms,valid_samples,window_samples,rollbacks\n"),*FPaths::Combine(SuitePath,TEXT("trial_metrics.csv"))))
         { FinishSuite(false,TEXT("suite_csv_create_failed")); return true; }
         FString SettingsText=TEXT("PIE=client_1_dedicated_same_process\nNP=Fixed_60Hz_smoothing_on_send6_fault6\nCamera=Visual\n");
+        SettingsText+=FString::Printf(TEXT("focused_profile=%d\n"),FocusedProfile);
+        if (FocusedProfile==13) SettingsText+=TEXT("experiment=final_confirm\nplanned_trials=90\nmodes=0,10,12,13,14\nconditions=N0_A180,TX0250_A180,TX0500_A090,BOTH0500_A180,TX1000_A180,TX1200_A180\nrepeats=3\ntrial_seconds=7.5\nsummary_reference=R0\n");
+        if (FocusedProfile==3 || FocusedProfile==4) SettingsText+=TEXT("R11_preset=v21_screened\nR11_adaptive_floor_cm=10\nR11_small_budget_cm=35\nR11_severe_soft_start=0.98\nR11_small_time_scale=0.8\n");
+        if (FocusedProfile>=10) SettingsText+=TEXT("R14_character=R10\nR14_recovery=motion_aware_quintic\nR14_camera_threshold_cm=24\nR14_camera_cap_cm=180\nR14_camera_target_s=0.35\nR14_camera_recovery_speed_cm_s=1200\nR14_final_speed_budget_cm_s=1600\nR14_replan_accel_cm_s2=2000\n");
+        if (FocusedProfile>=7) SettingsText+=TEXT("R13_character=R10\nR13_recovery=quintic\nR13_camera_threshold_cm=24\nR13_camera_cap_cm=180\nR13_camera_target_s=0.40\nR13_camera_recovery_speed_cm_s=1200\n");
+        if (FocusedProfile>=5) SettingsText+=TEXT("R12_character=R10\nR12_camera_threshold_cm=24\nR12_camera_cap_cm=150\nR12_camera_settle_s=0.40\nR12_camera_decay_speed_cm_s=1200\n");
         for (const auto& Entry:SuiteCVars) SettingsText+=Entry.Present?FString::Printf(TEXT("%s=%.6f\n"),Entry.Name,Entry.Desired):FString::Printf(TEXT("%s=not_registered\n"),Entry.Name);
         if (!FFileHelper::SaveStringToFile(SettingsText,*FPaths::Combine(SuitePath,TEXT("settings.txt")))) { FinishSuite(false,TEXT("settings_write_failed")); return true; }
     }
@@ -405,6 +524,14 @@ bool ULocalRubberbandComparisonSubsystem::TickSuite(APlayerController* PC,APawn*
     if (SuiteReadySince==0.) SuiteReadySince=Now;
     if (Now-SuiteReadySince<2.) return true;
     bRavsRun=SuiteStage==3;
+    if (IsFocused()) {
+        for (const char* Required:RavsFocusedPlan::Conditions) {
+            bool bFound=false;
+            for(int32 Index=0;Index<LocalRubberbandMatrixPlan::Count;++Index)
+                if(std::strcmp(LocalRubberbandMatrixPlan::Select(Index,false).Name,Required)==0) bFound=true;
+            if(!bFound){FinishSuite(false,TEXT("focused_condition_missing"));return true;}
+        }
+    }
     SuiteStage=bRavsRun?4:2;
     if (!StartAutoRun(PC,Now,false,false,false,true,true)) { FinishSuite(false,TEXT("suite_start_failed")); return true; }
     return true;
@@ -418,6 +545,7 @@ bool ULocalRubberbandComparisonSubsystem::RecordSuiteTrial()
     if (MeanDt<5. || MeanDt>16.7) return false;
     const FString Row=FString::Printf(TEXT("%s,%d,%s,%.6f,%.6f,%d,%d,%d\n"),SuiteStage==2?TEXT("baseline"):TEXT("matrix"),ResearchTrial+1,*ResearchCondition(),SuiteTrialPeak,MeanDt,SuiteTrialValid,SuiteTrialSamples,RollbackCount);
     if (!FFileHelper::SaveStringToFile(Row,*FPaths::Combine(SuitePath,TEXT("trial_metrics.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM,&IFileManager::Get(),FILEWRITE_Append)) return false;
+    if (IsFocused() && ResearchCondition().EndsWith(TEXT("N0_A180")) && RollbackCount!=0) return false;
     if (SuiteStage==2)
     {
         const char* Names[]={"N0_A000","N0_A180","TX0500_A000","TX0500_A180","BOTH0500_A180","TX1200_A180"};
@@ -431,6 +559,28 @@ bool ULocalRubberbandComparisonSubsystem::RecordSuiteTrial()
 bool ULocalRubberbandComparisonSubsystem::WriteSuiteSummary()
 {
     using namespace LocalRubberbandMatrixPlan;
+    if (FocusedProfile)
+    {
+        const int32 NM=RavsFocusedPlan::ProfileModes(FocusedProfile), NR=RavsFocusedPlan::ProfileRepeats(FocusedProfile);
+        const int32 NC=RavsFocusedPlan::ProfileCount(FocusedProfile), Reference=RavsFocusedPlan::ReferenceMode(FocusedProfile);
+        if (SuiteMatrixPeaks.Num()!=NM*NC) return false;
+        FString FocusReport=Reference==13?TEXT("mode,condition,n,median_camera_peak_cm,baseline_R13_cm,reduction_pct\n"):Reference==12?TEXT("mode,condition,n,median_camera_peak_cm,baseline_R12_cm,reduction_pct\n"):Reference==10?TEXT("mode,condition,n,median_camera_peak_cm,baseline_R10_cm,reduction_pct\n"):TEXT("mode,condition,n,median_camera_peak_cm,baseline_R0_cm,reduction_pct\n");
+        for (int32 CI=0;CI<NC;++CI)
+        {
+            double BasePeak=0.;
+            for (int32 MI=0;MI<NM;++MI)
+            {
+                const int32 ModeId=RavsFocusedPlan::ProfileModeAt(FocusedProfile,MI);
+                const FString ConditionName=ANSI_TO_TCHAR(RavsFocusedPlan::Conditions[RavsFocusedPlan::ProfileConditionIndex(FocusedProfile,CI)]);
+                auto* Peaks=SuiteMatrixPeaks.Find(FString::Printf(TEXT("R%d_%s"),ModeId,*ConditionName));
+                if (!Peaks || Peaks->Num()!=NR) return false;
+                Peaks->Sort(); const double Peak=(*Peaks)[NR/2];
+                if (ModeId==Reference) { BasePeak=Peak; if (BasePeak<=0.) return false; }
+                FocusReport+=FString::Printf(TEXT("R%d,%s,%d,%.6f,%.6f,%.4f\n"),ModeId,*ConditionName,NR,Peak,BasePeak,100.*(1.-Peak/BasePeak));
+            }
+        }
+        return FFileHelper::SaveStringToFile(FocusReport,*FPaths::Combine(SuitePath,TEXT("matrix_summary.csv")));
+    }
     if (SuiteMatrixPeaks.Num()!=7*Count) return false;
     FString Report=TEXT("mode,condition,n,median_camera_peak_cm,baseline_R0_cm,reduction_pct\n");
     for (int32 C=0;C<Count;++C)
@@ -472,6 +622,7 @@ bool ULocalRubberbandComparisonSubsystem::StartAutoRun(APlayerController* PC, do
     { Notice=TEXT("Auto unavailable: wait for pawn and W/S mappings"); return false; }
     if (PC->IsInputKeyDown(EKeys::W) || PC->IsInputKeyDown(EKeys::S) || PC->IsInputKeyDown(EKeys::A) || PC->IsInputKeyDown(EKeys::D))
     { Notice=TEXT("Release movement keys before O"); return false; }
+    StopManualRavs();
     FlushTelemetry();
     ResetTelemetry();
     TelemetryPath.Reset(); PendingRows.Reset(); PendingEvents.Reset(); bWriteFailed=false; SegmentId=0;
@@ -481,9 +632,9 @@ bool ULocalRubberbandComparisonSubsystem::StartAutoRun(APlayerController* PC, do
     if (SuiteStage==2 || SuiteStage==4) AutoRunPath=FPaths::Combine(SuitePath,SuiteStage==2?TEXT("Baseline"):TEXT("RAVS"));
     if (!IFileManager::Get().MakeDirectory(*AutoRunPath,true) || !FFileHelper::SaveStringToFile(TEXT("auto_time_s,trial_mode,trial_time_s,event,detail,research_trial,condition\n"),*FPaths::Combine(AutoRunPath,TEXT("auto_events.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
     { Notice=TEXT("Auto cancelled: cannot create CSV"); bResearch=false; bMatrix=false; bDiagnostic=false; AutoRunPath.Reset(); return false; }
-    if (bMatrix && !FFileHelper::SaveStringToFile(TEXT("time_s,trial,condition,role,frame,base_ms,step_ms,resim,first_resim,cache_frame,cache_base_ms,input_x,input_y,input_z,root_x,root_y,root_z,vx,vy,vz\n"),*FPaths::Combine(AutoRunPath,TEXT("simulation_ticks.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+    if (bMatrix && !IsFocused() && !FFileHelper::SaveStringToFile(TEXT("time_s,trial,condition,role,frame,base_ms,step_ms,resim,first_resim,cache_frame,cache_base_ms,input_x,input_y,input_z,root_x,root_y,root_z,vx,vy,vz\n"),*FPaths::Combine(AutoRunPath,TEXT("simulation_ticks.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
     { Notice=TEXT("Matrix: simulation CSV create failed"); bDiagnostic=bMatrix=bResearch=false; AutoRunPath.Reset(); return false; }
-    if (bDiagnostic && !FFileHelper::SaveStringToFile(TEXT("time_s,trial,condition,seq,engine_frame,phase,role,step_frame,base_ms,step_ms,resim,first_resim,invalidated_frame,rollback_serial,np_pending,np_offset,np_step_ms,np_smoothing,np_disable_smoothing,cache_frame,cache_base_ms,input_x,input_y,input_z,root_x,root_y,root_z,visual_x,visual_y,visual_z,camera_x,camera_y,camera_z,sync_x,sync_y,sync_z,sync_vx,sync_vy,sync_vz,pending_sync_x,pending_sync_y,pending_sync_z,presentation_x,presentation_y,presentation_z,prev_presentation_x,prev_presentation_y,prev_presentation_z\n"),*FPaths::Combine(AutoRunPath,TEXT("diagnostic_phases.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+    if (bDiagnostic && !IsFocused() && !FFileHelper::SaveStringToFile(TEXT("time_s,trial,condition,seq,engine_frame,phase,role,step_frame,base_ms,step_ms,resim,first_resim,invalidated_frame,rollback_serial,np_pending,np_offset,np_step_ms,np_smoothing,np_disable_smoothing,cache_frame,cache_base_ms,input_x,input_y,input_z,root_x,root_y,root_z,visual_x,visual_y,visual_z,camera_x,camera_y,camera_z,sync_x,sync_y,sync_z,sync_vx,sync_vy,sync_vz,pending_sync_x,pending_sync_y,pending_sync_z,presentation_x,presentation_y,presentation_z,prev_presentation_x,prev_presentation_y,prev_presentation_z\n"),*FPaths::Combine(AutoRunPath,TEXT("diagnostic_phases.csv")),FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
     { Notice=TEXT("Diagnostic CSV create failed"); bDiagnostic=bDiagnostic=bMatrix=bResearch=false; AutoRunPath.Reset(); return false; }
     PendingSimRows.Reset();
     AutoRunStart=Now; AutoMode=0; bAutoRun=true; bAutoClean=bCleanOnly; bAutoRunningTrial=false;
@@ -505,7 +656,7 @@ bool ULocalRubberbandComparisonSubsystem::StartAutoRun(APlayerController* PC, do
     }
     AutoController=PC; PC->SetIgnoreLookInput(true); bAutoLookLocked=true;
     UE_LOG(LogTemp,Display,TEXT("[LRB Auto] %s"),*AutoRunPath);
-    if (!WriteAutoEvent(TEXT("run_start"),bRavsRun?TEXT("RAVS_560x7.5s"):bDiagnostic?TEXT("MoverDiagnostic_18x7.5s"):bMatrix?TEXT("MoverMatrix_80x7.5s"):bResearch?TEXT("MoverResearch_27x20s"):bAutoClean?TEXT("ABC_20s_clean"):TEXT("ABC_20s_3bursts"),Now)) { EndAutoRun(false,TEXT("event_write_failed")); return false; }
+    if (!WriteAutoEvent(TEXT("run_start"),bRavsRun?(IsFocused()?(FocusedProfile==10?TEXT("RAVS_V24_12x7.5s"):FocusedProfile==11?TEXT("RAVS_V24_24x7.5s"):FocusedProfile==12?TEXT("RAVS_V24_72x7.5s"):FocusedProfile==13?TEXT("RAVS_FINAL_90x7.5s"):FocusedProfile==7?TEXT("RAVS_V23_12x7.5s"):FocusedProfile==8?TEXT("RAVS_V23_24x7.5s"):FocusedProfile==9?TEXT("RAVS_V23_54x7.5s"):FocusedProfile==5?TEXT("RAVS_V22_24x7.5s"):FocusedProfile==6?TEXT("RAVS_V22_54x7.5s"):FocusedProfile==3?TEXT("RAVS_V21_24x7.5s"):FocusedProfile==4?TEXT("RAVS_V21_54x7.5s"):FocusedProfile==2?TEXT("RAVS_V2_180x7.5s"):TEXT("RAVS_V2_54x7.5s")):TEXT("RAVS_560x7.5s")):bDiagnostic?TEXT("MoverDiagnostic_18x7.5s"):bMatrix?TEXT("MoverMatrix_80x7.5s"):bResearch?TEXT("MoverResearch_27x20s"):bAutoClean?TEXT("ABC_20s_clean"):TEXT("ABC_20s_3bursts"),Now)) { EndAutoRun(false,TEXT("event_write_failed")); return false; }
     return StartAutoTrial(PC,bResearch?3:1,Now);
 }
 
@@ -558,7 +709,7 @@ void ULocalRubberbandComparisonSubsystem::EndAutoRun(bool bComplete, const TCHAR
             if (!PassSuiteBaseline()) FinishSuite(false,TEXT("baseline_gate_failed_review_CSV"));
             else { SuiteStage=3; SuiteWaitStart=Now; SuiteReadySince=0.; bAuto=false; }
         }
-        else if (WriteSuiteSummary()) FinishSuite(true,TEXT("all_578_trials_complete"));
+        else if (WriteSuiteSummary()) FinishSuite(true,FocusedProfile?TEXT("focused_trials_complete"):TEXT("all_578_trials_complete"));
         else FinishSuite(false,TEXT("matrix_summary_failed_raw_logs_preserved"));
     }
 }
@@ -667,12 +818,20 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
         if (bAutoRun && !WriteAutoEvent(TEXT("burst_end"),TEXT("settings_restored"),Now)) EndAutoRun(false,TEXT("event_write_failed"));
     }
     APlayerController* PC = W->GetFirstPlayerController();
-    if (TickSuite(PC,PC?PC->GetPawn():nullptr,Now)) return;
-    if (!PC || !PC->IsLocalController()) { if (bAutoRun) EndAutoRun(false,TEXT("controller_lost")); return; }
+    if (TickDemoBootstrap(PC,Now) || TickSuite(PC,PC?PC->GetPawn():nullptr,Now)) return;
+    if (!PC || !PC->IsLocalController()) { if (bAutoRun) EndAutoRun(false,TEXT("controller_lost")); if (bManualRavs) RestoreNetwork(); return; }
     const bool Key1 = Pressed(PC, EKeys::One, bPrev1);
     const bool Key2 = Pressed(PC, EKeys::Two, bPrev2);
     const bool Key3 = Pressed(PC, EKeys::Three, bPrev3);
     const bool KeyR = Pressed(PC, EKeys::R, bPrevR);
+    const bool Key4=Pressed(PC,EKeys::Four,bPrev4), Key5=Pressed(PC,EKeys::Five,bPrev5);
+    const bool Key6=Pressed(PC,EKeys::Six,bPrev6);
+    const bool Key7=Pressed(PC,EKeys::Seven,bPrev7);
+    const bool Key8=Pressed(PC,EKeys::Eight,bPrev8);
+    const bool Key9=Pressed(PC,EKeys::Nine,bPrev9);
+    const bool KeyLeft=Pressed(PC,EKeys::LeftBracket,bPrevLeftBracket), KeyRight=Pressed(PC,EKeys::RightBracket,bPrevRightBracket);
+    const bool KeyT=Pressed(PC,EKeys::T,bPrevT), KeyY=Pressed(PC,EKeys::Y,bPrevY);
+    const bool KeyU=Pressed(PC,EKeys::U,bPrevU), KeyI=Pressed(PC,EKeys::I,bPrevI);
     if (Pressed(PC, EKeys::V, bPrevV)) bShowMarkers = !bShowMarkers;
     APawn* P = PC->GetPawn();
     const bool KeyO=Pressed(PC,EKeys::O,bPrevO);
@@ -692,7 +851,7 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     if (bSwitching && Now >= SwitchDeadline)
     {
         if (bAutoRun) EndAutoRun(false,TEXT("switch_timeout"));
-        bSwitching = false;
+        bSwitching = false; bManualModePending=false;
         if (CMC(P)) { RestoreCMCContexts(PC); RequestedMode = 1; }
         else if (IsMover(P)) RequestedMode = 3;
         Notice = TEXT("Switch timed out: check replication / restart PIE");
@@ -717,15 +876,54 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
         if ((RequestedMode == 3 && bMover) || (RequestedMode != 3 && Movement)) { bSwitching = false; Notice.Reset(); }
     }
     if (Movement && !bContextsSaved) CaptureCMCContexts(PC);
-    if (!bAutoRun && !bSwitching && (Key1 || Key2 || Key3))
+    if (!bAutoRun && SuiteStage==0 && !bSwitching)
     {
-        const int32 Target = Key3 ? 3 : (Key2 ? 2 : 1);
-        if ((Target == 3 && bMover) || (Target != 3 && Movement))
+        if (Key1 || Key2)
         {
-            RequestedMode = Target;
-            RestoreNetwork(); NextBurst = Now + 5.0; BurstCount = 0; Notice.Reset();
+            const int32 Target=Key2?2:1;
+            if (Movement || SwitchPawn(PC,false))
+            {
+                StopManualRavs(); RequestedMode=Target;
+                RestoreNetwork(); NextBurst=Now+5.; BurstCount=0; Notice.Reset();
+                if (!Movement) { ResetTelemetry(); return; }
+            }
         }
-        else if (SwitchPawn(PC, Target == 3)) { ResetTelemetry(); RequestedMode = Target; return; }
+        else if (Key3 || Key4 || Key5 || Key6 || Key7 || Key8 || Key9 || (bManualRavs && (KeyLeft || KeyRight)))
+        {
+            const int32 Target=Key9?14:Key8?13:Key7?12:Key6?10:Key5?6:Key4?3:Key3?0:(ManualMode+(KeyRight?1:14))%15;
+            if (!CanChangeManualMode(P)) Notice=TEXT("Wait for loss and added offset to settle before changing RAVS mode");
+            else if (bMover)
+            {
+                if (!ApplyManualRavs(P,Target,Now)) bManualModePending=false;
+            }
+            else if (SwitchPawn(PC,true))
+            {
+                ManualMode=Target; bManualModePending=true; RequestedMode=3; bAuto=false; ResetTelemetry(); return;
+            }
+        }
+        else if (bManualModePending && bMover)
+        {
+            if (HasAutoMovementKeys(PC) && !ApplyManualRavs(P,ManualMode,Now)) bManualModePending=false;
+        }
+        else if (bManualRavs && ManualRavsPawn.Get()!=P)
+        {
+            if (bMover && HasAutoMovementKeys(PC)) ApplyManualRavs(P,ManualMode,Now);
+            else if (!bMover) StopManualRavs();
+        }
+        if (bManualRavs && bMover && ManualRavsPawn.Get()==P)
+        {
+            if (!bBurst)
+            {
+                if (KeyY) ManualLossDirection=(ManualLossDirection+1)%3;
+                if (KeyU) ManualLossIndex=FMath::Max(0,ManualLossIndex-1);
+                if (KeyI) ManualLossIndex=FMath::Min(ManualLossCount-1,ManualLossIndex+1);
+            }
+            if (KeyT)
+            {
+                if (bBurst) { RestoreNetwork(); NextBurst=Now+5.; }
+                else StartBurst();
+            }
+        }
     }
     if (Movement && !bSwitching) Movement->SetComparisonMitigation(RequestedMode == 2);
     if (bAutoRun && !TickAutoRun(PC,P,Now))
@@ -741,9 +939,20 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     if (!GEngine) return;
     const TCHAR* Mode = bSwitching ? TEXT("SWITCHING") : bMover ? (HasNP(P) ? TEXT("3 MOVER / NETWORK PREDICTION") : TEXT("3 MOVER / BACKEND NOT VERIFIED")) : Movement ? (RequestedMode == 2 ? TEXT("2 CMC MITIGATION") : TEXT("1 CMC BASELINE")) : TEXT("UNKNOWN PAWN");
     FString Status = FString::Printf(TEXT("%s | 1 Baseline  2 Mitigation  3 Mover  R Auto %s\n%s | Bursts: %d"), Mode, bAuto ? TEXT("ON") : TEXT("OFF"), bBurst ? TEXT("NETWORK LOSS 100% BOTH") : TEXT("NETWORK RESTORED TO PIE SETTINGS"), BurstCount);
+    if (!bAutoRun && bManualRavs && bMover && ManualRavsPawn.Get()==P)
+    {
+        const auto* MP=CastChecked<ALocalRubberbandMoverPawn>(P);
+        const auto* RC=MP->GetRavs(); const auto& O=RC->GetOutput(); const auto& S=RC->GetSettings();
+        const auto* Driver=W->GetNetDriver();
+        const int32 TX=Driver?Driver->PacketSimulationSettings.PktLoss:0, RX=Driver?Driver->PacketSimulationSettings.PktIncomingLoss:0;
+        const double Gap=(MP->GetNativeVisualAnchor()->GetComponentLocation()+FVector(O.offset.x,O.offset.y,0)-P->GetActorLocation()).Size2D();
+        Status=FString::Printf(TEXT("RAVS R%d | VISUAL CAMERA | %.0f FPS (world dt)\n[3] R0 [4] R3 [5] R6 [6] R10 [7] R12 [8] R13 [9] R14 | [ / ] cycle R0-R14\n[R] Auto %s | [T] %s | [Y] %s | [U/I] %d ms\nActual client TX %d%% / RX %d%% | bursts %d | remaining %.0f ms\nRollbacks %d | accepted %d | residual %.1f cm\nAdded offset %.1f / %.0f cm | visual-root XY %.1f cm\nLimit %s | deadline %s | blocked %s | target %.0f ms"),RC->GetMode(),DeltaTime>0.f?1./DeltaTime:0.,bAuto?TEXT("ON"):TEXT("OFF"),bBurst?TEXT("cancel loss"):TEXT("inject loss"),ManualLossName(ManualLossDirection),FMath::RoundToInt(1000.*ManualLossSeconds[ManualLossIndex]),TX,RX,BurstCount,bBurst?1000.*FMath::Max(0.,BurstEnd-Now):0.,RollbackCount,O.events,O.residual.len(),O.offset.len(),S.maxOffset,Gap,RC->GetMode()>0&&O.limited?TEXT("ON"):TEXT("off"),RC->GetMode()>0&&O.deadlineHit?TEXT("ON"):TEXT("off"),RC->GetMode()>0&&RC->WasBlocked()?TEXT("ON"):TEXT("off"),1000.*O.targetTime);
+        if(RC->GetMode()>=12) { const auto& CC=MP->GetCameraRavsCore(); Status+=FString::Printf(TEXT("\nCamera independent offset %.1f / %.0f cm | recovery %.1f cm/s | blocked %d"),CC.out.offset.len(),CC.s.maxOffset,CC.rate.len(),int(MP->WasRavsCameraBlocked())); if(RC->GetMode()==14) Status+=FString::Printf(TEXT("\nMotion budget %.0f cm/s | base %.0f | recovery scale %.2f | limited %d"),CC.out.finalBudget,CC.out.baseSpeed,CC.out.recoveryScale,int(CC.out.budgetLimited)); }
+    }
     if (Movement) Status += FString::Printf(TEXT(" | CMC callbacks (pawn total): %d | Last shift: %.0f cm | Offset: %.0f cm"), Movement->GetDemoCorrectionCount(), Movement->GetDemoLastShift(), Movement->GetDemoVisualOffset());
     if (!TelemetryStatus.IsEmpty()) Status += TEXT("\n") + TelemetryStatus;
-    Status += TEXT("\nV: markers | O: loss ABC | N: clean ABC | K: Mover research | J: matrix | H: diagnostic root camera | G: diagnostic visual camera | L: RAVS matrix | press again to cancel");
+    if (bManualRavs && !bAutoRun) Status += TEXT("\n[V] 3 position markers | [1/2] CMC | [G/L] auto test (release WASD first)");
+    else Status += TEXT("\nV: markers | O: loss ABC | N: clean ABC | K: Mover research | J: matrix | H: diagnostic root camera | G: diagnostic visual camera | L: RAVS matrix | press again to cancel");
     if (bAutoRun && !bResearch) Status += FString::Printf(TEXT("\nAUTO %d/3 | %.1f/20s | input %s | O cancel"),AutoMode,Now-AutoTrialStart,AutoDirection>0?TEXT("W"):AutoDirection<0?TEXT("S"):TEXT("REST"));
     if (SuiteStage==2 || SuiteStage==4) Status += FString::Printf(TEXT("\nRAVS SUITE %s %d/%d | stop PIE to cancel"),SuiteStage==2?TEXT("Baseline"):TEXT("Matrix"),ResearchTrial+1,ResearchTotal());
     if (bAutoRun && bDiagnostic) Status += FString::Printf(TEXT("\nDIAG %d/%d | %s | camera %s"),ResearchTrial+1,ResearchTotal(),*ResearchCondition(),bDiagCamera?TEXT("visual"):TEXT("root"));
@@ -890,7 +1099,8 @@ void ULocalRubberbandComparisonSubsystem::FlushTelemetry()
     const bool EventsOK=Append(PendingEvents,TEXT("mover_rollbacks.csv"));
     const bool SimOK=Append(PendingSimRows,TEXT("simulation_ticks.csv"));
     const bool DiagOK=Append(PendingDiagRows,TEXT("diagnostic_phases.csv"));
-    bWriteFailed=!(SamplesOK && EventsOK && SimOK && DiagOK);
+    const bool ManualOK=Append(PendingManualRows,TEXT("manual_controls.csv"));
+    bWriteFailed=!(SamplesOK && EventsOK && SimOK && DiagOK && ManualOK);
     LastFlushTime=FPlatformTime::Seconds();
 }
 
@@ -925,7 +1135,7 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
     {
         TelemetryStart=bAutoRun?AutoRunStart:Now;
         LastFlushTime=Now;
-        TelemetryPath=bAutoRun?AutoRunPath:FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("Experiments/LocalRubberbandCompare"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
+        TelemetryPath=bAutoRun?AutoRunPath:FPaths::Combine(FPaths::ProjectSavedDir(),bManualRavs?TEXT("Experiments/LocalRubberbandRavsDemo"):TEXT("Experiments/LocalRubberbandCompare"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
         bWriteFailed=!IFileManager::Get().MakeDirectory(*TelemetryPath,true);
         const auto WriteHeader=[this](const TCHAR* Name,const TCHAR* Header)
         {
@@ -933,9 +1143,11 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
         };
         if (!bWriteFailed)
         {
-            const bool A=WriteHeader(TEXT("samples.csv"),TEXT("time_s,segment,mode,burst_active,burst_count,dt_s,root_x,root_y,root_z,visual_x,visual_y,visual_z,camera_x,camera_y,camera_z,server_x,server_y,server_z,reported_speed_xy,root_sample_speed_xy,visual_sample_speed_xy,camera_sample_speed_xy,visual_offset_cm,server_now_gap_cm,cmc_callbacks,cmc_last_replay_shift_cm,mover_rollbacks,auto_trial_s,auto_input,auto_start_yaw,root_yaw,camera_yaw,camera_pitch,research_trial,condition,profile_applied,client_last_sim_frame,server_last_sim_frame,reported_vx,reported_vy,reported_vz,sim_intent_x,sim_intent_y,sim_intent_z,script_intent_x,script_intent_y,script_intent_z,ravs_mode,native_x,native_y,native_z,ravs_offset_x,ravs_offset_y,ravs_events,ravs_accepted,ravs_limited,ravs_deadline,ravs_blocked,ravs_age,ravs_target_s,ravs_residual_x,ravs_residual_y\n"));
+            const bool A=WriteHeader(TEXT("samples.csv"),TEXT("time_s,segment,mode,burst_active,burst_count,dt_s,root_x,root_y,root_z,visual_x,visual_y,visual_z,camera_x,camera_y,camera_z,server_x,server_y,server_z,reported_speed_xy,root_sample_speed_xy,visual_sample_speed_xy,camera_sample_speed_xy,visual_offset_cm,server_now_gap_cm,cmc_callbacks,cmc_last_replay_shift_cm,mover_rollbacks,auto_trial_s,auto_input,auto_start_yaw,root_yaw,camera_yaw,camera_pitch,research_trial,condition,profile_applied,client_last_sim_frame,server_last_sim_frame,reported_vx,reported_vy,reported_vz,sim_intent_x,sim_intent_y,sim_intent_z,script_intent_x,script_intent_y,script_intent_z,ravs_mode,native_x,native_y,native_z,ravs_offset_x,ravs_offset_y,ravs_events,ravs_accepted,ravs_limited,ravs_deadline,ravs_blocked,ravs_age,ravs_target_s,ravs_residual_x,ravs_residual_y,ravs_effective_threshold_cm,ravs_episode_budget_cm,safety_projection_x,safety_projection_y,base_camera_x,base_camera_y,base_camera_z,camera_ravs_offset_x,camera_ravs_offset_y,camera_ravs_accepted,camera_ravs_limited,camera_ravs_blocked,camera_ravs_residual_x,camera_ravs_residual_y,camera_calc_frame,sample_engine_frame,camera_recovery_rate_x,camera_recovery_rate_y,camera_recovery_accel_x,camera_recovery_accel_y,camera_recovery_age_s,camera_recovery_duration_s,camera_correction_eligible,camera_budget_limited,camera_recovery_scale,camera_base_speed_cm_s,camera_final_budget_cm_s\n"));
             const bool B=WriteHeader(TEXT("mover_rollbacks.csv"),TEXT("time_s,segment,rollback_count,to_server_frame,from_server_frame,research_trial,callback_root_x,callback_root_y,callback_root_z\n"));
-            bWriteFailed=!(A&&B);
+            const bool bManualHeaderOk=!bManualRavs || WriteHeader(TEXT("manual_controls.csv"),TEXT("time_s,segment,ravs_mode,auto_loss,selected_ms,selected_direction,burst_active,burst_count,actual_tx,actual_rx,threshold_cm,max_offset_cm,max_gap_cm,time_scale,deadline_s,accel_cm_s2\n"));
+            LastManualControlState.Reset();
+            bWriteFailed=!(A&&B&&bManualHeaderOk);
             UE_LOG(LogTemp, Display, TEXT("[LRB Compare] Telemetry: %s"), *TelemetryPath);
         }
     }
@@ -993,7 +1205,20 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
     const FString Rollbacks=M ? FString::FromInt(RollbackCount) : TEXT("NA");
     Status=FString::Printf(TEXT("XY cm/s: reported %s | root %s | visual %s | camera %s\nVisual offset %s cm | Server-now gap %s cm (NOT prediction error)\nCMC callbacks %s | Mover rollbacks %s"),*Reported,*RootSpeed,*VisualSpeed,*CameraSpeed,*Gap,*ServerGap,*Corrections,*Rollbacks);
     if (M && RollbackCount>0) Status+=FString::Printf(TEXT(" | frame %d -> %d"),LastRollbackFrom,LastRollbackTo);
-    if (bShowMarkers && !bResearch)
+    if (bShowMarkers && !bAutoRun && bManualRavs && ManualRavsPawn.Get()==P)
+    {
+        auto* MP=CastChecked<ALocalRubberbandMoverPawn>(P);
+        const FVector Native=MP->GetNativeVisualAnchor()->GetComponentLocation();
+        const FVector Display=Visual && Visual->GetAttachParent()?Visual->GetAttachParent()->GetComponentLocation():Native;
+        UWorld* W=GetWorld();
+        DrawDebugSphere(W,RootPos,30.f,12,FColor::Red,false,-1.f,0,2.f);
+        DrawDebugSphere(W,Native,23.f,12,FColor::Blue,false,-1.f,0,2.f);
+        DrawDebugSphere(W,Display,16.f,12,FColor::Green,false,-1.f,0,2.f);
+        DrawDebugLine(W,RootPos,Native,FColor::Blue,false,-1.f,0,2.f);
+        DrawDebugLine(W,Native,Display,FColor::Green,false,-1.f,0,2.f);
+        Status+=TEXT("\nMarkers: RED root | BLUE native | GREEN RAVS display");
+    }
+    else if (bShowMarkers && !bResearch)
     {
         UWorld* W=GetWorld();
         DrawDebugSphere(W,RootPos,22.f,12,FColor::Yellow,false,-1.f,0,2.f);
@@ -1013,14 +1238,47 @@ void ULocalRubberbandComparisonSubsystem::SampleTelemetry(APawn* P, APlayerContr
             PendingRows+=TEXT(",")+VectorCSV(Intent);
         }
         else PendingRows+=TEXT(",NA,NA,NA");
-        if (auto* MP=Cast<ALocalRubberbandMoverPawn>(P)) { const auto* RC=MP->GetRavs(); const auto& O=RC->GetOutput(); PendingRows+=FString::Printf(TEXT(",%d,%s,%.3f,%.3f,%d,%d,%d,%d,%d,%.4f,%.4f,%.3f,%.3f"),RC->GetMode(),*VectorCSV(MP->GetNativeVisualAnchor()->GetComponentLocation()),O.offset.x,O.offset.y,O.events,int(O.accepted),int(O.limited),int(O.deadlineHit),int(RC->WasBlocked()),O.age,O.targetTime,O.residual.x,O.residual.y); }
-        else PendingRows+=TEXT(",NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA");
+        if (auto* MP=Cast<ALocalRubberbandMoverPawn>(P)) { const auto* RC=MP->GetRavs(); const auto& O=RC->GetOutput(); PendingRows+=FString::Printf(TEXT(",%d,%s,%.3f,%.3f,%d,%d,%d,%d,%d,%.4f,%.4f,%.3f,%.3f"),RC->GetMode(),*VectorCSV(MP->GetNativeVisualAnchor()->GetComponentLocation()),O.offset.x,O.offset.y,O.events,int(O.accepted),int(O.limited),int(O.deadlineHit),int(RC->WasBlocked()),O.age,O.targetTime,O.residual.x,O.residual.y); PendingRows+=RC->GetMode()==11?FString::Printf(TEXT(",%.3f,%.3f"),O.effectiveThreshold,O.correctionBudget):TEXT(",NA,NA"); }
+        else PendingRows+=TEXT(",NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA");
+        if (const auto* MP=Cast<ALocalRubberbandMoverPawn>(P)) {
+            const auto& CO=MP->GetCameraRavsOutput(); const auto& VO=MP->GetRavs()->GetOutput();
+            PendingRows+=(MP->GetRavs()->GetMode()>=7 && MP->GetRavs()->GetMode()!=11)?FString::Printf(TEXT(",%.3f,%.3f"),VO.safetyProjection.x,VO.safetyProjection.y):TEXT(",NA,NA");
+            if(MP->HasRavsCameraSample()) PendingRows+=FString::Printf(TEXT(",%s,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%llu,%llu"),*VectorCSV(MP->GetRavsBaseCamera()),CO.offset.x,CO.offset.y,int(CO.accepted),int(CO.limited),int(MP->WasRavsCameraBlocked()),CO.residual.x,CO.residual.y,static_cast<unsigned long long>(MP->GetRavsBaseCameraFrame()),static_cast<unsigned long long>(GFrameCounter));
+            else PendingRows+=TEXT(",NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA");
+        } else PendingRows+=TEXT(",NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA,NA");
+        if (const auto* MP=Cast<ALocalRubberbandMoverPawn>(P); MP && MP->HasRavsCameraSample() && MP->GetRavs()->GetMode()>=12) {
+            const auto& CC=MP->GetCameraRavsCore();
+            // R12 does not maintain recovery derivatives; leave them unavailable.
+            if(MP->GetRavs()->GetMode()>=13) PendingRows+=FString::Printf(TEXT(",%.3f,%.3f,%.3f,%.3f,%.6f,%.6f"),CC.rate.x,CC.rate.y,CC.acceleration.x,CC.acceleration.y,CC.age,CC.duration);
+            else PendingRows+=TEXT(",NA,NA,NA,NA,NA,NA");
+            PendingRows+=FString::Printf(TEXT(",%d"),int(MP->WasRavsCameraEligible()));
+        } else PendingRows+=TEXT(",NA,NA,NA,NA,NA,NA,NA");
+        if (const auto* MP=Cast<ALocalRubberbandMoverPawn>(P); MP && MP->HasRavsCameraSample() && MP->GetRavs()->GetMode()==14) {
+            const auto& MotionOut=MP->GetCameraRavsOutput();
+            PendingRows+=FString::Printf(TEXT(",%d,%.6f,%.3f,%.3f"),int(MotionOut.budgetLimited),MotionOut.recoveryScale,MotionOut.baseSpeed,MotionOut.finalBudget);
+        } else PendingRows+=TEXT(",NA,NA,NA,NA");
         PendingRows+=TEXT("\n");
+        if (bManualRavs && !bAutoRun && ManualRavsPawn.Get()==P) RecordManualControls(Now);
         if (Now-LastFlushTime>=1.0) FlushTelemetry();
     }
     if (bWriteFailed) Status+=TEXT("\nCSV write failed (check Saved directory)");
     LastRoot=Root; LastVisual=Visual; LastRootPosition=RootPos; LastVisualPosition=VisualPos; LastCameraPosition=CameraPos; bLastCamera=bCamera; LastSampleTime=Now; bHasLastSample=true;
 }
+void ULocalRubberbandComparisonSubsystem::RecordManualControls(double Now)
+{
+    auto* MP=Cast<ALocalRubberbandMoverPawn>(ManualRavsPawn.Get());
+    auto* Driver=GetWorld()->GetNetDriver();
+    if (!MP || !Driver) return;
+    const auto& S=MP->GetRavs()->GetSettings();
+    const auto& Net=Driver->PacketSimulationSettings;
+    const FString State=FString::Printf(TEXT("%d,%d,%d,%d,%s,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f"),SegmentId,S.mode,int32(bAuto),FMath::RoundToInt(1000.*ManualLossSeconds[ManualLossIndex]),ManualLossName(ManualLossDirection),int32(bBurst),BurstCount,Net.PktLoss,Net.PktIncomingLoss,S.threshold,S.maxOffset,S.maxGap,S.timeScale,S.deadline,S.accel);
+    if (State!=LastManualControlState)
+    {
+        PendingManualRows+=FString::Printf(TEXT("%.6f,%s\n"),Now-TelemetryStart,*State);
+        LastManualControlState=State;
+    }
+}
+
 FString ULocalRubberbandComparisonSubsystem::ResearchCondition() const
 {
     const char* Name=bMatrix?LocalRubberbandMatrixPlan::Select(MatrixIndex(),bDiagnostic&&!bRavsRun).Name:LocalRubberbandResearchPlan::At(ResearchTrial).Name;
@@ -1028,11 +1286,20 @@ FString ULocalRubberbandComparisonSubsystem::ResearchCondition() const
 }
 int32 ULocalRubberbandComparisonSubsystem::ResearchTotal() const
 {
-    return bRavsRun?7*LocalRubberbandMatrixPlan::Total:bDiagnostic?LocalRubberbandMatrixPlan::DiagnosticTotal:bMatrix?LocalRubberbandMatrixPlan::Total:LocalRubberbandResearchPlan::Total;
+    return IsFocused()?RavsFocusedPlan::ProfileTotal(FocusedProfile):bRavsRun?7*LocalRubberbandMatrixPlan::Total:bDiagnostic?LocalRubberbandMatrixPlan::DiagnosticTotal:bMatrix?LocalRubberbandMatrixPlan::Total:LocalRubberbandResearchPlan::Total;
 }
 
-int32 ULocalRubberbandComparisonSubsystem::MatrixIndex() const { return bRavsRun?ResearchTrial/7:ResearchTrial; }
-int32 ULocalRubberbandComparisonSubsystem::RavsMode() const { return bRavsRun?(ResearchTrial%7+MatrixIndex()%7)%7:0; }
+int32 ULocalRubberbandComparisonSubsystem::MatrixIndex() const {
+    if (IsFocused()) {
+        const char* Name=RavsFocusedPlan::Conditions[RavsFocusedPlan::ProfileCondition(ResearchTrial,FocusedProfile)];
+        for(int32 Index=0;Index<LocalRubberbandMatrixPlan::Count;++Index)
+            if(std::strcmp(LocalRubberbandMatrixPlan::Select(Index,false).Name,Name)==0) return Index;
+        checkf(false,TEXT("Missing focused matrix condition"));
+        return 0;
+    }
+    return bRavsRun?ResearchTrial/7:ResearchTrial;
+}
+int32 ULocalRubberbandComparisonSubsystem::RavsMode() const { return IsFocused()?RavsFocusedPlan::ProfileMode(ResearchTrial,FocusedProfile):bRavsRun?(ResearchTrial%7+MatrixIndex()%7)%7:0; }
 
 bool ULocalRubberbandComparisonSubsystem::BindMatrixTelemetry(APawn* Pawn)
 {
@@ -1042,7 +1309,7 @@ bool ULocalRubberbandComparisonSubsystem::BindMatrixTelemetry(APawn* Pawn)
     if (!MatrixClientMover.IsValid() || !MatrixServerMover.IsValid()) return false;
     MatrixClientMover->OnPostSimulationTick.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveMatrixClientTick);
     MatrixServerMover->OnPostSimulationTick.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveMatrixServerTick);
-    if (bDiagnostic)
+    if (bDiagnostic && !IsFocused())
     {
         MatrixClientMover->OnPreSimulationTick.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagClientPre);
         MatrixServerMover->OnPreSimulationTick.AddUniqueDynamic(this,&ULocalRubberbandComparisonSubsystem::ObserveDiagServerPre);
@@ -1069,6 +1336,7 @@ void ULocalRubberbandComparisonSubsystem::RecordMatrixTick(UMoverComponent* M,co
     // NP game-thread path only. Record callback frame AND cache frame: do not assume the latter is already updated.
     if (!IsInGameThread() || !bMatrix || !bAutoRunningTrial || !M || bWriteFailed) return;
     if (bServer) ++MatrixServerTicks; else ++MatrixClientTicks;
+    if (IsFocused()) return; // retain callback counts, omit expensive reflection/CSV
     if (bDiagnostic) RecordDiag(M,TEXT("post_sim"),&Step);
     FMoverTimeStep Cache;
     bool bCache=false;
@@ -1202,7 +1470,11 @@ bool ULocalRubberbandComparisonSubsystem::CheckDiagSettings(APawn* Pawn,double N
     if (!CastChecked<ALocalRubberbandMoverPawn>(Pawn)->SetDiagnosticCameraFollow(bDiagCamera)) return false;
     CastChecked<ALocalRubberbandMoverPawn>(Pawn)->ConfigureRavs(RavsMode());
     if(bRavsRun) { const auto& R=CastChecked<ALocalRubberbandMoverPawn>(Pawn)->GetRavs()->GetSettings();
-        if(!WriteAutoEvent(TEXT("ravs_settings"),*FString::Printf(TEXT("mode=%d_threshold=%.3f_offset=%.3f_gap=%.3f_scale=%.3f_deadline=%.3f_gate=%.3f_accel=%.3f_maxspeed=%.3f"),R.mode,R.threshold,R.maxOffset,R.maxGap,R.timeScale,R.deadline,R.gate,R.accel,R.maxSpeed),Now)) return false; }
+        if(R.mode!=RavsMode()) return false;
+        if(!WriteAutoEvent(TEXT("ravs_settings"),*FString::Printf(TEXT("mode=%d_threshold=%.3f_offset=%.3f_gap=%.3f_scale=%.3f_deadline=%.3f_gate=%.3f_accel=%.3f_maxspeed=%.3f_softstart=%.3f_lateralscale=%.3f"),R.mode,R.threshold,R.maxOffset,R.maxGap,R.timeScale,R.deadline,R.gate,R.accel,R.maxSpeed,R.softStart,R.lateralScale),Now)) return false;
+        if(R.mode>=12) { const auto& CS=CastChecked<ALocalRubberbandMoverPawn>(Pawn)->GetCameraRavsCore().s;
+            if(!WriteAutoEvent(TEXT("ravs_camera_settings"),*FString::Printf(TEXT("recovery=%d_threshold=%.3f_cap=%.3f_target=%.3f_speed=%.3f_budget=%.3f_replanaccel=%.3f"),CS.recovery,CS.threshold,CS.maxOffset,CS.settle,CS.maxSpeed,CS.finalSpeedBudget,CS.replanAccel),Now)) return false; }
+        if(R.mode==11 && !WriteAutoEvent(TEXT("ravs_v21_settings"),*FString::Printf(TEXT("floor=%.3f_smallbudget=%.3f_severesoft=%.3f_smalltime=%.3f"),R.adaptiveFloor,R.smallBudget,R.severeSoftStart,R.smallTimeScale),Now)) return false; }
     return WriteAutoEvent(TEXT("diag_settings"),*FString::Printf(TEXT("smooth=%d_camera=%s_client_rate=%d_server_rate=%d_send_count=%d_fault_limit=%d_disable_cvar=%d"),int(C.bEnableFixedTickSmoothing),bDiagCamera?TEXT("visual"):TEXT("root"),C.FixedTickFrameRate,S.FixedTickFrameRate,C.FixedTickInputSendCount,S.MaximumRemoteInputFaultLimit,Disable?Disable->GetInt():-1),Now);
 }
 void ULocalRubberbandComparisonSubsystem::ObserveDiagEndFrame()
@@ -1211,7 +1483,7 @@ void ULocalRubberbandComparisonSubsystem::ObserveDiagEndFrame()
 }
 void ULocalRubberbandComparisonSubsystem::RecordDiag(UMoverComponent* M,const TCHAR* Phase,const FMoverTimeStep* Step,const FMoverInputCmdContext* Cmd,const FMoverSyncState* Sync,const FMoverTimeStep* Invalidated)
 {
-    if (!IsInGameThread() || !bDiagnostic || !bAutoRun || !bAutoRunningTrial || bWriteFailed || !M || !M->GetOwner()) return;
+    if (!IsInGameThread() || IsFocused() || !bDiagnostic || !bAutoRun || !bAutoRunningTrial || bWriteFailed || !M || !M->GetOwner()) return;
     auto* NP=M->GetWorld()->GetSubsystem<UNetworkPredictionWorldManager>();
     const bool bServer=M==MatrixServerMover.Get();
     const auto* Disable=IConsoleManager::Get().FindConsoleVariable(TEXT("np.DisableSmoothing"));
