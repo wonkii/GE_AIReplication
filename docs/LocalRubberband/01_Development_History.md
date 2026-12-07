@@ -365,3 +365,10 @@ SIDE 및 +150cm 월드 Y 오프셋 제거, 기본 실제 좌표 모드/TECHNICAL
 - v0.2.1은 v0.2 알고리즘 고정 정리/계측 버전. ServerLiveVelocity, ServerObservedFrame, FTrailPoint::Speed 제거; ServerObservedVelocity는 Display pacing에 필요하여 유지. FinishAmr 로그 분기 통합, 오래된 주석 정정.
 - 서버 Queue 완료/Root 위치 수렴/Display 위치 수렴 별도 관측. 기존 54회 OFF 실험과 별도로 108회 paired AMR 실험 추가.
 - 루트 README 설명을 [07](07_AMR_PlayDemo.md)로 통합. [06](06_Cleanup_Audit.md) 자료 누락 상태 명시. UE 실측 미수행.
+
+---
+
+## 2026-12-07 — AMR Checkpoint v1 / Native 비교 및 OBS
+
+- 기존 TX 54회 및 AMR 108회 실험 기준선과 결과를 유지. 신규 `Ravs.RunAmrCheckpoint` 14×3×2×3=252회, 1회 반복 녹화 84회. `Ravs.PlayDemo` M키는 Native/AMR 전환으로 변경. OFF에서는 자체 Display 상태 머신 및 AMR 서버 복구 OFF, Root 기반 카메라, native smoothing 및 공통 계측 유지. ON은 기존 복구 알고리즘 유지, 전환 시 Display camera offset 복원.
+- 외부 실행기, 실제 입력 슬롯 확인, 카메라 계측, OBS v5 파일 handshake/FFmpeg 비교 영상, 전용 분석기 추가. [08 실행 및 설치](08_AMR_Checkpoint_OBS.md). 엔진 독립 테스트 및 합성 영상 변환 통과, UE 5.8/OBS 실기 미검증. 실제 성능 결과 없음.

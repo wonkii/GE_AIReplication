@@ -587,3 +587,9 @@ python Scripts/Testing/run_tx_parallel.py --amr --workers 2 --timeout 5400
 - Root/Display 대 서버 3D 거리 최대/최종/시간적분(AUC), 입력 종료 이후 최종 연속 동기화 구간 시작의 손실 종료 기준 시간(미수렴은 빈 셀), fallback 샘플 수.
 - 동일 mode/pattern/repeat 정상망 sham 대비 서버 수평 최종 순변위 오차. 경로 전체 손실이나 개선율이 아니라 끝점 오차다. OFF/ON 차이=ON-OFF, 작을수록 좋은 오차/시간 지표에 한해 음수 개선. 독립 실행이므로 실측 시작 시각 및 프레임 차이가 남는다.
 - `MEASURED`는 측정 유효성이지 알고리즘 성공 판정 아님. 누락/중복/모드/조건/시간/샘플 간격/손실 플래그 위반은 분석 실패, rejected/no gap/미수렴은 유효한 결과로 포함. 자동 suite의 실제 UBT/PIE 실행은 아직 미검증.
+
+---
+
+## 2026-12-07 — 중간 점검 Native vs AMR (최신)
+
+[08_AMR_Checkpoint_OBS](08_AMR_Checkpoint_OBS.md)의 설치·실행 절차를 따른다. `Ravs.RunAmrCheckpoint` 또는 `python Scripts/Testing/run_amr_checkpoint.py --editor "$UE" --pair 35 --repeats 1`로 2회 pilot. 전체 252회, `--record --repeats 1`은 84회 및 비교 영상 42개. 과거 `Ravs.RunAmrTests` 108회 OFF는 visual-only로 유지, 신규 OFF와 혼동 금지. PlayDemo M은 Native/AMR. 정상 sham은 1200ms 입력 시간표, 250ms 정상 대비 경로 오차는 계산하지 않는다.

@@ -127,6 +127,9 @@ void ALocalRubberbandMoverPawn::PostInitializeComponents()
     // Undo that base offset for the camera pivot, so the original boom transform
     // still starts at the displayed capsule center instead of the mesh origin.
     CameraFollowAnchor->SetRelativeLocation(NativeVisualAnchor->GetRelativeTransform().InverseTransformPosition(FVector::ZeroVector));
+#if WITH_EDITOR
+    DemoCameraDisplayOffset=CameraFollowAnchor->GetRelativeLocation();
+#endif
     CameraFollowAnchor->SetWorldRotation(Capsule->GetComponentQuat());
     CameraFollowAnchor->SetWorldScale3D(Capsule->GetComponentScale());
     // The spring arm samples the final presentation after the pawn update.
@@ -381,6 +384,24 @@ void ALocalRubberbandMoverPawn::UpdateRecoveryPresentation(float Dt)
     const double Now=FPlatformTime::Seconds();
     const FVector Native=NativeVisualAnchor->GetComponentLocation();
     const FVector Velocity=GetVelocity();
+#if WITH_EDITOR
+    // Checkpoint/PlayDemo OFF: bypass the custom visual state machine entirely.
+    // The legacy TX and AMR suites deliberately retain their historical baseline.
+    const bool bNativeOnly=bNativeWhenAmrOff && !IsAmrEnabled();
+    USceneComponent* CameraParent=bNativeOnly?static_cast<USceneComponent*>(Capsule.Get()):MitigationVisualAnchor.Get();
+    if (CameraFollowAnchor->GetAttachParent()!=CameraParent)
+    {
+        CameraFollowAnchor->AttachToComponent(CameraParent,FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+        CameraFollowAnchor->SetRelativeLocation(bNativeOnly?FVector::ZeroVector:DemoCameraDisplayOffset);
+    }
+    if (bNativeOnly)
+    {
+        FollowNativePresentation(Native,Velocity);
+        Recovery=TxRecovery::State{};
+        bSafetyFallback=false;
+        return;
+    }
+#endif
     const auto PreviousPhase=Recovery.phase;
     // Detect a gross Native displacement using the last displayed position BEFORE
     // copying Native into Display. Never use the editor packet injection flag.

@@ -140,3 +140,9 @@ v0.1.1의 SIDE 시각화는 폐기한다. 아래가 현행 PlayDemo 표시 사�
 ## AMR v0.2.1 — Cleanup & Quantitative Validation (2026-12-07)
 
 이동 정책 및 시각화 유지. 미사용 복제 필드 제거, HUD 동기화 관측 추가 및 AMR 자동 실험 계측 도입. 과거 README 내용은 상단에 통합했다.
+
+---
+
+## v0.2.2 Checkpoint — 최신 실행 의미 (2026-12-07)
+
+**이 변경 사항은 상단 v0.2.1의 M키/OFF 설명에 우선한다.** `Ravs.PlayDemo` M키는 Native(OFF)/전체 AMR(ON) 전환이다. OFF에서 독립 시각 완화와 서버 AMR을 모두 끄고 카메라는 Capsule 중심 추적. ON에서 원래 Display 카메라 오프셋과 복구 로직 유지. 기존 54/108회는 역사적 visual-only OFF 기준선 보존. 신규 `Ravs.RunAmrCheckpoint` 및 OBS 실행은 [08](08_AMR_Checkpoint_OBS.md) 참조. UE/OBS 실기 미검증.

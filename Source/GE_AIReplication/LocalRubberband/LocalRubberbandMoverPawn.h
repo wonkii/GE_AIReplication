@@ -49,6 +49,7 @@ public:
     void SetAmrDemoEnabled(bool bEnable); // authority only; explicitly armed by editor demo
 
 #if WITH_EDITOR
+    void UseNativeWhenAmrOff(bool bEnable) { bNativeWhenAmrOff=bEnable; }
     void EnableTxTest(bool bEnable) { bTestInput=bEnable; }
     void SetTxTestIntent(FVector Intent) { TestIntent=Intent; }
     uint32 GetTxProduced() const { return ProducedInputSequence; }
@@ -60,7 +61,8 @@ public:
 #endif
 private:
 #if WITH_EDITOR
-    bool bTestInput=false;
+    bool bTestInput=false, bNativeWhenAmrOff=false;
+    FVector DemoCameraDisplayOffset=FVector::ZeroVector;
     FVector TestIntent=FVector::ZeroVector;
 #endif
     void UpdateRecoveryPresentation(float DeltaSeconds);

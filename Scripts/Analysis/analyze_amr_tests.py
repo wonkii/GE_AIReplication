@@ -19,18 +19,20 @@ def number(row, key):
         raise ValueError(f'nonfinite {key}')
     return n
 
-def evaluate(meta, samples):
+def evaluate(meta, samples, checkpoint=False, checkpoint_stop=4.5, checkpoint_finish=18.):
     i = int(meta['id']); pair = i // 2; mode = i % 2
-    pattern = PATTERNS[(pair // 3) % 6]; loss = (0., .25, 1.2)[pair % 3]; repeat = pair // 18
-    if not 0 <= i < COUNT or int(meta['pair_id']) != pair or int(meta['amr_enabled']) != mode or meta['pattern'] != pattern or abs(number(meta,'loss_s')-loss)>1e-6 or int(meta['repeat']) != repeat:
+    patterns = tuple(f'{prefix}{n:02d}' for prefix in ('S','M') for n in range(1,8)) if checkpoint else PATTERNS
+    pattern = patterns[(pair // 3) % len(patterns)]; loss = (0., .25, 1.2)[pair % 3]; repeat = pair // (3*len(patterns))
+    if not 0 <= i < (252 if checkpoint else COUNT) or int(meta['pair_id']) != pair or int(meta['amr_enabled']) != mode or meta['pattern'] != pattern or abs(number(meta,'loss_s')-loss)>1e-6 or int(meta['repeat']) != repeat:
         raise ValueError('metadata condition mismatch')
     if meta['status'] != 'complete':
         raise ValueError('case infrastructure failure: '+meta['status'])
     start,end = number(meta,'loss_start'),number(meta,'loss_end')
-    if start<1 or start>1.15 or abs(end-start-loss)>.15:
+    onset, stop, finish = (2.,checkpoint_stop,checkpoint_finish) if checkpoint else (1.,3.,16.5)
+    if start<onset or start>onset+.15 or abs(end-start-loss)>.15:
         raise ValueError('loss timing outside tolerance')
     ts = [number(r,'time') for r in samples]
-    if len(ts)<2 or ts[0]>0.1 or ts[-1]<16.3 or any(b<=a for a,b in zip(ts,ts[1:])):
+    if len(ts)<2 or ts[0]>0.1 or ts[-1]<finish-.2 or any(b<=a for a,b in zip(ts,ts[1:])):
         raise ValueError('incomplete or unordered sample times')
     if any(b-a>.25 for a,b in zip(ts,ts[1:])):
         raise ValueError('sample gap >250ms')
@@ -47,7 +49,7 @@ def evaluate(meta, samples):
         for k in ('server_debt_settled','root_synchronized','display_synchronized','fallback'):
             if int(r[k]) not in (0,1): raise ValueError(f'invalid {k}')
     post = [r for r in samples if number(r,'time')>=end]
-    stopped = [r for r in post if number(r,'time')>=3.]
+    stopped = [r for r in post if number(r,'time')>=stop]
     # Final uninterrupted synchronized interval after input stop. A transient crossing is not completion.
     def settle(key):
         if not stopped or int(stopped[-1][key])!=1: return ''

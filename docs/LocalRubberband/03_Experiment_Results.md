@@ -501,3 +501,9 @@ GCC C++17 `-Wall -Wextra -Werror`, ASan/UBSan 통과. 20개 단일 debt/현재 �
 - 기존 v0.2 C++17 코어 20 합성 사례 및 입력/시간/속력 제한 회귀 통과. 최대 167 frame은 합성 결과, UE 실측 아님.
 - 신규 관측/108 case worker 분할 C++ 테스트 통과. Python 분석기 및 worker routing 3개 unittest 통과(108 합성 측정, 54 pair 및 누락 사례 검출). 실제 AMR 108회 결과는 아직 없다.
 - 과거 `Validation/Runs/`, `Validation/previous_trace_detection_replay.csv`, `Tests/`는 현재 업로드 ZIP에 없다. 이전 결과/수치는 역사적 요약으로만 보존, 원본 보관 여부는 확인할 수 없음. 별도 백업이 있다면 복원 권장. 가상의 원본을 생성하지 않는다.
+
+---
+
+## 2026-12-07 — Checkpoint v1 계측 후보 (실측 전)
+
+Native/AMR 252회 계획 및 OBS 84회 녹화 계획 추가. 엔진 독립 테스트, 합성 CSV 및 영상 합성 검증만 수행. UE/OBS 실기 결과는 아직 없으며 기존 54/108회 결과를 신규 Native 비교로 재해석하지 않는다. [08 명세](08_AMR_Checkpoint_OBS.md).

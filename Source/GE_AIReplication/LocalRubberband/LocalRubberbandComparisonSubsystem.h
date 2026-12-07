@@ -3,6 +3,7 @@
 #include "Math/RandomStream.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Engine/NetDriver.h"
+#include "TxCheckpointPlan.h"
 #include "LocalRubberbandComparisonSubsystem.generated.h"
 
 class ALocalRubberbandMoverPawn;
@@ -56,11 +57,20 @@ private:
     int32 CameraPreset=2;
     bool StartAutoCase(ALocalRubberbandMoverPawn* P, ALocalRubberbandMoverPawn* SP);
     void TickAutoCase(ALocalRubberbandMoverPawn* P, ALocalRubberbandMoverPawn* SP, UNetDriver* Driver, double Now);
-    void FinishAutoCase(const TCHAR* Reason);
+    void FinishAutoCase(const TCHAR* Reason,const TCHAR* EndReason=TEXT(""),double ActualEnd=-1.);
     void SampleAutoCase(ALocalRubberbandMoverPawn* P, ALocalRubberbandMoverPawn* SP, double Now, float Dt);
+    bool bRecordEpochSent=false,bCheckpointStartChecked=false;
+    TxCheckpoint::StableGate ManualStableGate;
+    FVector ManualPreviousDisplay=FVector::ZeroVector;
+    double ManualPreviousTime=-1., ManualDisplaySpeed=-1.;
+    bool bManualStable=false;
+    struct FInputMarker { FVector Position; FVector Intent; double Time; };
+    TArray<FInputMarker> InputMarkers;
     bool bAutoStarted=false, bAutoLossStarted=false, bAutoLossEnded=false;
     double AutoStart=0., AutoLossStart=-1., AutoLossEnd=-1., AutoWallFace=0., AutoRadius=0.;
     FVector AutoIntent=FVector::ZeroVector;
+    FVector LastVisualIntent=FVector::ZeroVector,VisualLossStart=FVector::ZeroVector,VisualLossEnd=FVector::ZeroVector;
+    bool bVisualIntentInitialized=false,bVisualLossWasActive=false,bVisualLossStartValid=false,bVisualLossEndValid=false;
     FString AutoRows;
     // Presentation/measurement only, independent from movement state.
     double RootNearSince=-1., DisplayNearSince=-1., RootLastSample=-1., DisplayLastSample=-1.;

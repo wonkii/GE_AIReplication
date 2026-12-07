@@ -19,6 +19,8 @@
 #include "UObject/Package.h"
 #include "Containers/Ticker.h"
 #include "GameFramework/GameModeBase.h"
+#include "GameFramework/PlayerStart.h"
+#include "EngineUtils.h"
 #include "Engine/LocalPlayer.h"
 #include "EnhancedInputSubsystems.h"
 #include "EnhancedPlayerInput.h"
@@ -39,6 +41,8 @@
 #include "Misc/Parse.h"
 #include "Components/BoxComponent.h"
 #include "TxTestPlan.h"
+#include "TxCheckpointPlan.h"
+#include "Camera/PlayerCameraManager.h"
 #include "MovementRecovery/TxAmrObservation.h"
 #endif
 
@@ -53,19 +57,30 @@ TStatId ULocalRubberbandComparisonSubsystem::GetStatId() const { RETURN_QUICK_DE
 namespace
 {
     bool bDemoArmed=false,bDemoClaimed=false;
-    bool bAmrSuite=false;
+    bool bAmrSuite=false,bCheckpointSuite=false,bCheckpointRecord=false,bCheckpointVisualize=false;
+    int32 CheckpointRepeats=3,CheckpointPair=-1,CheckpointFirstId=-1;
+    bool bCheckpointManual=false;
+    TOptional<FTransform> CheckpointInitialPose;
     bool bAutoSuite=false,bCaseDone=false,bCaseLaunched=false,bCaseMeasurementFailed=false;
     int32 AutoId=0,AutoWorker=0,AutoWorkers=1,AutoPort=0;
-    TxTest::Case CurrentAutoCase() { return bAmrSuite?TxTest::GetAmr(AutoId):TxTest::Get(AutoId); }
+    TxTest::Case CurrentAutoCase() { return bCheckpointSuite?TxCheckpoint::Get(AutoId):bAmrSuite?TxTest::GetAmr(AutoId):TxTest::Get(AutoId); }
     bool AutoAmrEnabled() { return bAmrSuite && TxTest::AmrEnabled(AutoId); }
-    int32 NextAutoCase(int32 Start) { return bAmrSuite?TxTest::NextAmrForWorker(Start,AutoWorker,AutoWorkers):TxTest::NextForWorker(Start,AutoWorker,AutoWorkers); }
+    int32 AutoCount() { return bCheckpointSuite?TxCheckpoint::CasesPerRepeat*CheckpointRepeats:bAmrSuite?TxTest::AmrCount:TxTest::Count; }
+    int32 NextAutoCase(int32 Start) { return bCheckpointSuite?TxCheckpoint::Next(Start,AutoWorker,AutoWorkers,CheckpointRepeats,CheckpointPair):bAmrSuite?TxTest::NextAmrForWorker(Start,AutoWorker,AutoWorkers):TxTest::NextForWorker(Start,AutoWorker,AutoWorkers); }
+    int32 ManualOrdinal() { return AutoId-CheckpointFirstId+1; }
+    int32 ManualTotal() { return CheckpointPair>=0?2:TxCheckpoint::CasesPerRepeat; }
     FString AutoDir;
     double AutoLaunchTime=0.;
     FTSTicker::FDelegateHandle AutoTicker;
-    const TCHAR* PatternName(int32 P) { static const TCHAR* Names[]={TEXT("STRAIGHT"),TEXT("START"),TEXT("STOP"),TEXT("TURN90"),TEXT("REVERSE"),TEXT("WALL")}; return Names[P]; }
+    const TCHAR* PatternName(int32 P) {
+        if (bCheckpointSuite) { static const TCHAR* Names[]={TEXT("S01"),TEXT("S02"),TEXT("S03"),TEXT("S04"),TEXT("S05"),TEXT("S06"),TEXT("S07"),TEXT("M01"),TEXT("M02"),TEXT("M03"),TEXT("M04"),TEXT("M05"),TEXT("M06"),TEXT("M07")}; return Names[P]; }
+        static const TCHAR* Names[]={TEXT("STRAIGHT"),TEXT("START"),TEXT("STOP"),TEXT("TURN90"),TEXT("REVERSE"),TEXT("WALL")}; return Names[P]; }
     FString CaseFile(const TCHAR* Suffix) { return FPaths::Combine(AutoDir,FString::Printf(TEXT("case_%03d_%s.csv"),AutoId,Suffix)); }
+    FString RecordSignal(const TCHAR* Suffix) { return FPaths::Combine(AutoDir,FString::Printf(TEXT("case_%03d_%s.flag"),AutoId,Suffix)); }
+    FVector DisplayCenter(ALocalRubberbandMoverPawn* P);
+    const TCHAR* InputLabel(const FVector& V) { return V.X>.5?TEXT("W"):V.X<-.5?TEXT("S"):V.Y>.5?TEXT("D"):V.Y<-.5?TEXT("A"):TEXT("NONE"); }
     bool SaveTest(const FString& Data,const FString& Path) { return FFileHelper::SaveStringToFile(Data,*Path,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM); }
-    void RecordCase(const TCHAR* Reason,double Start=-1.,double End=-1.,double Speed=0.,double Face=0.,double Radius=0.,double Epoch=-1.)
+    void RecordCase(const TCHAR* Reason,double Start=-1.,double End=-1.,double Speed=0.,double Face=0.,double Radius=0.,double Epoch=-1.,double ActualEnd=-1.,const TCHAR* EndReason=TEXT(""))
     {
         const auto C=CurrentAutoCase();
         FString Row=FString::Printf(TEXT("id,pattern,loss_s,repeat,status,loss_start,loss_end,max_speed,wall_face,capsule_radius,start_wall_time,input_history_count\n%d,%s,%.3f,%d,%s,%.6f,%.6f,%.3f,%.6f,%.6f,%.6f,%d\n"),C.id,PatternName(C.pattern),C.loss,C.repeat,Reason,Start,End,Speed,Face,Radius,Epoch,TxRecovery::InputHistoryCount);
@@ -75,6 +90,17 @@ namespace
             Values.RemoveAt(Values.Len()-1,1);
             Row=Header+TEXT(",amr_enabled,pair_id\n")+Values+FString::Printf(TEXT(",%d,%d\n"),int(AutoAmrEnabled()),AutoId/2);
         }
+        if (bCheckpointSuite)
+        {
+            FString Header,Values; Row.Split(TEXT("\n"),&Header,&Values); Values.RemoveAt(Values.Len()-1,1);
+            Row=Header+TEXT(",suite,window_s,input_stop_s,record_requested\n")+Values+FString::Printf(TEXT(",checkpoint_v1,%.3f,%.3f,%d\n"),TxCheckpoint::Window(C.condition),TxCheckpoint::InputStop(bCheckpointManual),int(bCheckpointRecord));
+            if (bCheckpointManual)
+            {
+                FString ManualHeader,ManualValues; Row.Split(TEXT("\n"),&ManualHeader,&ManualValues); ManualValues.RemoveAt(ManualValues.Len()-1,1);
+                ManualValues.ReplaceInline(TEXT("checkpoint_v1"),TEXT("checkpoint_manual_v13"));
+                Row=ManualHeader+TEXT(",actual_end_s,end_reason\n")+ManualValues+FString::Printf(TEXT(",%.6f,%s\n"),ActualEnd,EndReason);
+            }
+        }
         const bool bSaved=SaveTest(Row,CaseFile(TEXT("meta")));
         bCaseMeasurementFailed=!bSaved || FCString::Strcmp(Reason,TEXT("complete"))!=0;
         if (!bSaved) { UE_LOG(LogTemp,Error,TEXT("[TXTest] metadata write failed")); }
@@ -82,6 +108,8 @@ namespace
         {
             UE_LOG(LogTemp,Error,TEXT("[TXTest] Case %d failed: %s (metadata saved=%d)"),AutoId,Reason,int32(bSaved));
         }
+        if (bCheckpointManual)
+            UE_LOG(LogTemp,Display,TEXT("[AMR Checkpoint] END %d/%d | case %03d | %s | %s | TX %.0f ms | status=%s | end=%s | elapsed=%.2fs"),ManualOrdinal(),ManualTotal(),AutoId,PatternName(C.pattern),AutoAmrEnabled()?TEXT("AMR ON"):TEXT("NATIVE"),C.loss*1000.,bSaved?Reason:TEXT("write_failed"),EndReason,ActualEnd);
         bCaseDone=true;
     }
 
@@ -168,16 +196,31 @@ namespace
         Params.EditorPlaySettings=S; GEditor->RequestPlaySession(Params);
     }
     FAutoConsoleCommand LaunchTxCommand(TEXT("Ravs.PlayDemo"),TEXT("Launch TX recovery demo with server AMR comparison (M toggle, F/G manual loss, R random)."),FConsoleCommandDelegate::CreateLambda([](){ if (!bAutoSuite) StartTxDemo(); }));
-    void RunSuite(const TArray<FString>& Args,bool bAmr)
+    void RunSuite(const TArray<FString>& Args,bool bAmr,bool bCheckpoint=false,bool bEditorManual=false,int32 EditorPair=-1)
     {
         if (!GEditor || bAutoSuite || bDemoArmed || GEditor->PlayWorld || GEditor->GetPlaySessionRequest().IsSet()) return;
         if (Args.Num()!=0 && Args.Num()!=3) { UE_LOG(LogTemp,Warning,TEXT("Usage: Ravs.RunTxTests or Ravs.RunAmrTests [workerIndex workerCount port]")); return; }
         AutoWorker=Args.Num()?FCString::Atoi(*Args[0]):0; AutoWorkers=Args.Num()?FCString::Atoi(*Args[1]):1; AutoPort=Args.Num()?FCString::Atoi(*Args[2]):0;
         if (AutoWorker<0 || AutoWorkers<1 || AutoWorkers>TxTest::Patterns*TxTest::Repeats || AutoWorker>=AutoWorkers || (Args.Num() && (AutoPort<1024 || AutoPort>65000))) return;
-        bAmrSuite=bAmr;
-        AutoDir=FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),bAmrSuite?TEXT("AmrTests"):TEXT("TxTests"),FGuid::NewGuid().ToString()));
+        bCheckpointSuite=bCheckpoint; bAmrSuite=bAmr||bCheckpoint;
+        CheckpointRepeats=bEditorManual?1:3; CheckpointPair=bEditorManual?EditorPair:-1;
+        bCheckpointRecord=bCheckpoint && !bEditorManual && FParse::Param(FCommandLine::Get(),TEXT("CheckpointRecord"));
+        bCheckpointManual=bCheckpoint && (bEditorManual || FParse::Param(FCommandLine::Get(),TEXT("CheckpointManualRecord")));
+        bCheckpointVisualize=bCheckpoint && (bCheckpointManual || bCheckpointRecord || FParse::Param(FCommandLine::Get(),TEXT("CheckpointVisualize")));
+        CheckpointInitialPose.Reset();
+        if (bCheckpoint)
+        {
+            if (!bEditorManual)
+            {
+                FParse::Value(FCommandLine::Get(),TEXT("CheckpointRepeats="),CheckpointRepeats);
+                FParse::Value(FCommandLine::Get(),TEXT("CheckpointPair="),CheckpointPair);
+            }
+            if ((bCheckpointManual && (bCheckpointRecord || AutoWorkers!=1 || CheckpointRepeats!=1)) || (bCheckpointVisualize && AutoWorkers!=1) || (CheckpointRepeats!=1 && CheckpointRepeats!=3) || CheckpointPair< -1 || CheckpointPair>=TxCheckpoint::CasesPerRepeat*CheckpointRepeats/2 || (bCheckpointRecord && AutoWorkers!=1) || (CheckpointPair>=0 && AutoWorkers!=1))
+            { UE_LOG(LogTemp,Error,TEXT("[Checkpoint] invalid options")); if (FParse::Param(FCommandLine::Get(),TEXT("TxAutoWorker"))) FPlatformMisc::RequestExit(false); return; }
+        }
+        AutoDir=FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),bCheckpointSuite?TEXT("AmrCheckpointTests"):bAmrSuite?TEXT("AmrTests"):TEXT("TxTests"),FGuid::NewGuid().ToString()));
         if (!IFileManager::Get().MakeDirectory(*AutoDir,true)) return;
-        AutoId=NextAutoCase(0); bAutoSuite=true; bCaseLaunched=false; bCaseDone=false; bCaseMeasurementFailed=false;
+        AutoId=NextAutoCase(0); CheckpointFirstId=AutoId; bAutoSuite=true; bCaseLaunched=false; bCaseDone=false; bCaseMeasurementFailed=false;
         UE_LOG(LogTemp,Display,TEXT("[TXTest] Worker %d/%d output %s"),AutoWorker,AutoWorkers,*AutoDir);
         AutoTicker=FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float){
             if (!bAutoSuite) return false;
@@ -203,7 +246,7 @@ namespace
                 }
                 AutoId=NextAutoCase(AutoId+1); bCaseLaunched=false;
             }
-            if (AutoId>=(bAmrSuite?TxTest::AmrCount:TxTest::Count))
+            if (AutoId>=AutoCount())
             {
                 bAutoSuite=false;
                 SaveTest(TEXT("finished\n"),FPaths::Combine(AutoDir,TEXT("suite_status.txt")));
@@ -211,9 +254,40 @@ namespace
                 if (FParse::Param(FCommandLine::Get(),TEXT("TxAutoWorker"))) FPlatformMisc::RequestExit(false);
                 return false;
             }
-            bCaseDone=false; bCaseMeasurementFailed=false; bCaseLaunched=true; AutoLaunchTime=FPlatformTime::Seconds(); StartTxDemo(); return true;
-        }),.5f);
+            bCaseDone=false; bCaseMeasurementFailed=false; bCaseLaunched=true; AutoLaunchTime=FPlatformTime::Seconds();
+            if (bCheckpointManual)
+            {
+                const auto C=CurrentAutoCase();
+                UE_LOG(LogTemp,Display,TEXT("[AMR Checkpoint] PREPARE %d/%d | case %03d | %s | %s | TX %.0f ms"),ManualOrdinal(),ManualTotal(),AutoId,PatternName(C.pattern),AutoAmrEnabled()?TEXT("AMR ON"):TEXT("NATIVE"),C.loss*1000.);
+            }
+            StartTxDemo(); return true;
+        }),bCheckpointManual?.1f:.5f);
     }
+    void RunCheckpoint(const TArray<FString>& Args) { RunSuite(Args,true,true); }
+    FAutoConsoleCommand CheckpointCommand(TEXT("Ravs.RunAmrCheckpoint"),TEXT("Run 252 Native/AMR checkpoint cases; optional workerIndex workerCount port."),FConsoleCommandWithArgsDelegate::CreateStatic(&RunCheckpoint));
+    // Editor-only entry point: no Python worker, OBS handshake or process exit.
+    void RunCheckpointManual(const TArray<FString>& Args)
+    {
+        int32 Pair=-1;
+        if (Args.Num()==1)
+        {
+            Pair=FCString::Atoi(*Args[0]);
+            if (Pair<0 || Pair>=TxCheckpoint::CasesPerRepeat/2 || FString::FromInt(Pair)!=Args[0]) Pair=-2;
+        }
+        if (Args.Num()>1 || Pair==-2)
+        {
+            UE_LOG(LogTemp,Warning,TEXT("Usage: Ravs.RunAmrManualRecord [pairId 0..41]"));
+            return;
+        }
+        if (FParse::Param(FCommandLine::Get(),TEXT("TxAutoWorker")) || !GEditor || bAutoSuite || bDemoArmed || GEditor->PlayWorld || GEditor->GetPlaySessionRequest().IsSet())
+        {
+            UE_LOG(LogTemp,Warning,TEXT("[Checkpoint] Manual record requires an idle normal editor (not PIE or a worker)."));
+            return;
+        }
+        TArray<FString> NoWorkers;
+        RunSuite(NoWorkers,true,true,true,Pair);
+    }
+    FAutoConsoleCommand CheckpointManualCommand(TEXT("Ravs.RunAmrManualRecord"),TEXT("Run 84 visual Native/AMR cases, 15s first preparation, clean ground trails and log progress; optional pairId 0..41."),FConsoleCommandWithArgsDelegate::CreateStatic(&RunCheckpointManual));
     void RunTxTests(const TArray<FString>& Args) { RunSuite(Args,false); }
     void RunAmrTests(const TArray<FString>& Args) { RunSuite(Args,true); }
     FAutoConsoleCommand AmrTestCommand(TEXT("Ravs.RunAmrTests"),TEXT("Run 108 paired AMR OFF/ON checks; optional workerIndex workerCount port."),FConsoleCommandWithArgsDelegate::CreateStatic(&RunAmrTests));
@@ -286,7 +360,7 @@ void ULocalRubberbandComparisonSubsystem::RegisterTxWorkerStartup()
         if (!bEditorWorldReady) return true;
         TArray<FString> Args;
         Args.Add(FString::FromInt(Worker)); Args.Add(FString::FromInt(Workers)); Args.Add(FString::FromInt(Port));
-        RunSuite(Args,FParse::Param(FCommandLine::Get(),TEXT("AmrAutoSuite")));
+        RunSuite(Args,FParse::Param(FCommandLine::Get(),TEXT("AmrAutoSuite")),FParse::Param(FCommandLine::Get(),TEXT("AmrCheckpointSuite")));
         return false;
     }),2.f);
 }
@@ -296,7 +370,16 @@ bool ULocalRubberbandComparisonSubsystem::SpawnMover(APlayerController* PC)
     auto* ServerPC=ServerController(PC->GetPawn());
     if (!ServerPC || !ServerPC->GetPawn()) return false;
     UWorld* Server=ServerPC->GetWorld(); auto* GM=Server->GetAuthGameMode();
-    AActor* Start=GM?GM->FindPlayerStart(ServerPC):nullptr;
+    AActor* Start=nullptr;
+    if (bAutoSuite && bCheckpointSuite)
+    {
+        // Fresh PIE worlds may select different starts through GameMode. Use a
+        // deterministic map actor name, not iteration order or a random start.
+        for (TActorIterator<APlayerStart> It(Server);It;++It)
+            if (!Start || It->GetName().Compare(Start->GetName(),ESearchCase::CaseSensitive)<0) Start=*It;
+        if (Start) UE_LOG(LogTemp,Display,TEXT("[Checkpoint] fixed start %s %s"),*Start->GetName(),*Start->GetActorLocation().ToString());
+    }
+    else Start=GM?GM->FindPlayerStart(ServerPC):nullptr;
     auto* Input=InputSubsystem(PC);
     if (!Start || !Input || !HasMoveKeys(PC)) return false;
     SavedContexts.Reset();
@@ -315,6 +398,7 @@ bool ULocalRubberbandComparisonSubsystem::SpawnMover(APlayerController* PC)
     ServerPC->Possess(New);
     if (ServerPC->GetPawn()!=New)
     { New->Destroy(); Old->SetActorEnableCollision(bOldCollision); ServerPC->Possess(Old); return false; }
+    if (bAutoSuite && bCheckpointSuite) ServerPC->SetControlRotation(Start->GetActorRotation());
     Old->Destroy(); Input->ClearAllMappings();
     bSpawned=true; SpawnDeadline=FPlatformTime::Seconds()+10.; return true;
 }
@@ -345,8 +429,40 @@ void ULocalRubberbandComparisonSubsystem::OnPostActorTick(UWorld* W,ELevelTick,f
 {
     if (W!=GetWorld() || !bReady || !DemoPawn.IsValid()) return;
     auto* P=DemoPawn.Get();
-    if (bAutoSuite) { if (bAutoStarted && !bCaseDone && AutoServer.IsValid()) SampleAutoCase(P,AutoServer.Get(),FPlatformTime::Seconds(),Dt); }
-    else DrawTrails(P,ServerPawn(P),FPlatformTime::Seconds());
+    if (bAutoSuite) {
+        const double T=bAutoStarted?FPlatformTime::Seconds()-AutoStart:0.;
+        if (bAutoStarted && !bCaseDone && AutoServer.IsValid() && (!bCheckpointSuite || (T>=-1. && (bCheckpointManual || T<=TxCheckpoint::EndAt))))
+        {
+            auto* SP=AutoServer.Get();
+            const double Now=FPlatformTime::Seconds();
+            if (bCheckpointManual)
+            {
+                const double Elapsed=Now-AutoStart;
+                const FVector Display=DisplayCenter(P);
+                const double Gap=Elapsed-ManualPreviousTime;
+                ManualDisplaySpeed=ManualPreviousTime>=0. && Gap>0. && Gap<=TxCheckpoint::MaxStableSampleGap
+                    ?FVector::Dist(Display,ManualPreviousDisplay)/Gap:-1.;
+                ManualPreviousTime=Elapsed; ManualPreviousDisplay=Display;
+                const auto& R=SP->GetAmrResult();
+                const bool bAmrQuiet=!AutoAmrEnabled() || (!SP->IsAmrBusy() && !P->IsAmrBusy() && P->IsRecoveryIdle() &&
+                    R.RemainingSegments==0 && TxCheckpoint::Near(R.RemainingCm,TxCheckpoint::DebtToleranceCm));
+                const bool bQuiet=bCheckpointStartChecked && bAutoLossEnded && !bBurst && AutoIntent.IsNearlyZero() &&
+                    TxCheckpoint::Near(FVector::Dist(P->GetActorLocation(),SP->GetActorLocation()),TxCheckpoint::PositionToleranceCm) &&
+                    TxCheckpoint::Near(FVector::Dist(Display,SP->GetActorLocation()),TxCheckpoint::PositionToleranceCm) &&
+                    TxCheckpoint::Near(P->GetVelocity().Size(),TxCheckpoint::SpeedToleranceCmS) &&
+                    TxCheckpoint::Near(SP->GetVelocity().Size(),TxCheckpoint::SpeedToleranceCmS) &&
+                    TxCheckpoint::Near(ManualDisplaySpeed,TxCheckpoint::SpeedToleranceCmS) && bAmrQuiet;
+                bManualStable=ManualStableGate.Update(Elapsed,bQuiet);
+            }
+            SampleAutoCase(P,SP,Now,Dt);
+            if (bCheckpointManual && (bManualStable || Now-AutoStart>=TxCheckpoint::EndAt))
+            {
+                FinishAutoCase(TEXT("complete"),bManualStable?TEXT("stable_sync"):TEXT("observation_limit"),Now-AutoStart);
+                return;
+            }
+        }
+    }
+    if (!bAutoSuite || (bCheckpointVisualize && bAutoStarted && FPlatformTime::Seconds()-AutoStart>=0.)) DrawTrails(P,ServerPawn(P),FPlatformTime::Seconds());
 }
 
 void ULocalRubberbandComparisonSubsystem::DrawTrails(ALocalRubberbandMoverPawn* P,APawn* Server,double Now)
@@ -361,21 +477,37 @@ void ULocalRubberbandComparisonSubsystem::DrawTrails(ALocalRubberbandMoverPawn* 
         for (int32 I=0;I<4;++I) { TrailSpeeds[I]=0.f; PopUntil[I]=0.; }
         if (auto* Proxy=ServerVisualProxy.Get()) Proxy->DestroyComponent();
         ServerVisualProxy.Reset(); TrailServer=Server; VisualOwner=P;
+        InputMarkers.Reset(); bVisualIntentInitialized=false; bVisualLossWasActive=false; bVisualLossStartValid=false; bVisualLossEndValid=false;
     }
     const FVector Foot=Root->GetComponentLocation()-Root->GetUpVector()*Root->GetScaledCapsuleHalfHeight();
     const FVector Base=Root->GetComponentTransform().TransformPosition(P->GetVisualBaseLocation());
     FVector Feet[]={FVector::ZeroVector,Foot,Foot+Native->GetComponentLocation()-Base,Foot+Display->GetComponentLocation()-Base};
-    const bool bTechnical=VisualMode==1;
+    // Manual recording is a clean, ground-only view; other modes keep their diagnostics.
+    const bool bClean=bAutoSuite && bCheckpointManual;
+    const bool bTechnical=!bClean && (VisualMode==1 || (bCheckpointSuite && FParse::Param(FCommandLine::Get(),TEXT("CheckpointTechnicalView"))));
     // All tracks and the pose proxy use actual positions; no lateral display offset.
     const FColor Colors[]={FColor::Magenta,FColor::Red,FColor(70,170,255),FColor::Green};
     const TCHAR* Names[]={TEXT("SERVER"),TEXT("ROOT"),TEXT("NATIVE"),TEXT("DISPLAY")};
     const float Radii[]={48.f,37.f,28.f,31.f};
     if (SR) Feet[0]=SR->GetComponentLocation()-SR->GetUpVector()*SR->GetScaledCapsuleHalfHeight();
+    // Presentation-only markers use actual sampled positions and never alter actors.
+    const FVector MarkerPos=bClean?Feet[0]:SR?SR->GetComponentLocation():Feet[0];
+    if (SR && bBurst && !bVisualLossWasActive) { VisualLossStart=MarkerPos; bVisualLossStartValid=true; }
+    if (SR && !bBurst && bVisualLossWasActive) { VisualLossEnd=MarkerPos; bVisualLossEndValid=true; }
+    bVisualLossWasActive=bBurst;
+    if (!bClean && bAutoSuite && (!bVisualIntentInitialized || !AutoIntent.Equals(LastVisualIntent,.01f)))
+        InputMarkers.Add({Feet[3],AutoIntent,Now-AutoStart});
+    if (!bClean && bAutoSuite) { LastVisualIntent=AutoIntent; bVisualIntentInitialized=true; }
+    if (!bClean) for (const auto& Marker:InputMarkers)
+    {
+        DrawDebugSphere(W,Marker.Position,12.f,12,FColor::White,false,-1.f,1,2.f);
+        DrawDebugString(W,Marker.Position+FVector(0,0,20),FString::Printf(TEXT("%s %.2fs"),InputLabel(Marker.Intent),Marker.Time),nullptr,FColor::White,0.f,true,.9f);
+    }
 
     // Same client pose is used solely as an illustrative server-position silhouette.
     // Dedicated-server bone animation is not assumed available. No collision or replication.
     auto* Source=P->GetDemoMesh();
-    const bool bShowProxy=SR && !bTechnical && Source && Source->GetSkeletalMeshAsset() &&
+    const bool bShowProxy=!bClean && SR && (!bTechnical || (bAutoSuite && bCheckpointVisualize)) && Source && Source->GetSkeletalMeshAsset() &&
         (FVector::Dist(Feet[0],Feet[3])>Root->GetScaledCapsuleRadius()*1.5);
     if (bShowProxy && !ServerVisualProxy.IsValid())
     {
@@ -402,22 +534,24 @@ void ULocalRubberbandComparisonSubsystem::DrawTrails(ALocalRubberbandMoverPawn* 
     if (SR && bTechnical)
         DrawDebugCapsule(W,SR->GetComponentLocation(),SR->GetScaledCapsuleHalfHeight(),SR->GetScaledCapsuleRadius(),SR->GetComponentQuat(),Colors[0],false,-1.f,1,2.f);
 
-    const double Seconds=FMath::Clamp(TxTrailSeconds.GetValueOnGameThread(),.25f,10.f);
+    const bool bFullTrail=bAutoSuite && bCheckpointVisualize;
+    const double Seconds=bFullTrail?TxCheckpoint::EndAt+3.:FMath::Clamp(TxTrailSeconds.GetValueOnGameThread(),.25f,10.f);
     const int32 MaxPoints=FMath::CeilToInt(Seconds*30.)+2;
     const float PopThreshold=1.5f*FMath::Max(1.f,P->GetTxMaxSpeed());
     for (int32 I=0;I<4;++I)
     {
+        if (bClean && I!=0 && I!=3) continue;
         auto& Trail=Trails[I];
         if ((I==0 && !SR) || Feet[I].ContainsNaN()) { Trail.Reset(); TrailSpeeds[I]=0.f; PopUntil[I]=0.; continue; }
         const FVector Pos=Feet[I]+FVector(0,0,3);
         int32 Expired=0; while(Expired<Trail.Num() && Now-Trail[Expired].Time>Seconds) ++Expired;
         if (Expired) Trail.RemoveAt(0,Expired,EAllowShrinking::No);
-        if (!Trail.IsEmpty() && Now-Trail.Last().Time>.25) { Trail.Reset(); TrailSpeeds[I]=0.f; PopUntil[I]=0.; }
+        if (!bFullTrail && !Trail.IsEmpty() && Now-Trail.Last().Time>.25) { Trail.Reset(); TrailSpeeds[I]=0.f; PopUntil[I]=0.; }
         if (Trail.IsEmpty() || Now-Trail.Last().Time>=1./30.)
         {
             TrailSpeeds[I]=Trail.IsEmpty()?0.f:static_cast<float>(FVector::Dist2D(Pos,Trail.Last().Position)/(Now-Trail.Last().Time));
             // Only the player-visible Display may trigger the perceptual POP diagnostic.
-            const bool bPop=I==3 && TrailSpeeds[I]>PopThreshold;
+            const bool bPop=I==3 && !Trail.IsEmpty() && Now-Trail.Last().Time<=.25 && TrailSpeeds[I]>PopThreshold;
             if (bPop) PopUntil[I]=Now+.7;
             if (Trail.Num()>=MaxPoints) Trail.RemoveAt(0,Trail.Num()-MaxPoints+1,EAllowShrinking::No);
             Trail.Add({Now,Pos,bPop});
@@ -434,16 +568,44 @@ void ULocalRubberbandComparisonSubsystem::DrawTrails(ALocalRubberbandMoverPawn* 
         }
         for (int32 J=1;J<Trail.Num();++J)
         {
-            if (Trail[J-1].Position.Equals(Trail[J].Position,.1f)) continue;
-            DrawDebugLine(W,Trail[J-1].Position,Trail[J].Position,Colors[I],false,-1.f,0,Trail[J].bPop?11.f:NormalThickness);
-            DrawDebugPoint(W,Trail[J].Position,Trail[J].bPop?8.f:3.f,Colors[I],false,-1.f,0);
+            if (Trail[J].Time-Trail[J-1].Time>.25 || Trail[J-1].Position.Equals(Trail[J].Position,.1f)) continue;
+            DrawDebugLine(W,Trail[J-1].Position,Trail[J].Position,Colors[I],false,-1.f,0,!bClean && Trail[J].bPop?11.f:NormalThickness);
+            if (!bClean) DrawDebugPoint(W,Trail[J].Position,Trail[J].bPop?8.f:3.f,Colors[I],false,-1.f,0);
         }
         if (!Trail.IsEmpty() && !Trail.Last().Position.Equals(Pos,.1f))
             DrawDebugLine(W,Trail.Last().Position,DrawPos,Colors[I],false,-1.f,0,NormalThickness);
         const bool bPop=Now<PopUntil[I];
         const float LabelHeight=2.f*Root->GetScaledCapsuleHalfHeight()+25.f+(I==0?35.f:bTechnical?I*22.f:0.f);
-        DrawDebugString(W,DrawPos+FVector(0,0,LabelHeight),FString::Printf(TEXT("%s %.0f cm/s%s"),Names[I],TrailSpeeds[I],bPop?TEXT(" POP!"):TEXT("")),nullptr,Colors[I],0.f,true,1.2f);
+        if (!bClean) DrawDebugString(W,DrawPos+FVector(0,0,LabelHeight),FString::Printf(TEXT("%s %.0f cm/s%s"),Names[I],TrailSpeeds[I],bPop?TEXT(" POP!"):TEXT("")),nullptr,Colors[I],0.f,true,1.2f);
     }
+    if (bClean)
+    {
+        // Flat concentric markers remain distinguishable even when the server is stationary.
+        // They are at the server foot position on the observed TX loss edges, not a prediction.
+        const auto DrawLossRing=[W](const FVector& FootPos,float Radius,const FColor& Color)
+        {
+            const FVector Center=FootPos+FVector(0,0,5);
+            for (int32 J=0;J<32;++J)
+            {
+                const double A=2.*PI*J/32., B=2.*PI*(J+1)/32.;
+                DrawDebugLine(W,Center+FVector(FMath::Cos(A),FMath::Sin(A),0)*Radius,Center+FVector(FMath::Cos(B),FMath::Sin(B),0)*Radius,Color,false,-1.f,1,5.f);
+            }
+        };
+        if (bVisualLossStartValid) DrawLossRing(VisualLossStart,62.f,FColor::Red);
+        if (bVisualLossEndValid) DrawLossRing(VisualLossEnd,76.f,FColor::Yellow);
+        return; // No labels, server ghost, plan preview, velocity arrow or legend in manual capture.
+    }
+    if (bVisualLossStartValid) {
+        DrawDebugSphere(W,VisualLossStart+FVector(0,0,12),14.f,16,FColor::Red,false,-1.f,2,3.f);
+        DrawDebugString(W,VisualLossStart+FVector(0,0,45),TEXT("PACKET LOSS START"),nullptr,FColor::Red,0.f,true,1.1f);
+    }
+    if (bVisualLossEndValid) {
+        DrawDebugSphere(W,VisualLossEnd+FVector(0,0,12),14.f,16,FColor::Green,false,-1.f,2,3.f);
+        DrawDebugString(W,VisualLossEnd+FVector(0,0,45),TEXT("PACKET LOSS END"),nullptr,FColor::Green,0.f,true,1.1f);
+    }
+    const FVector Legend=Feet[3]+FVector(0,0,180);
+    DrawDebugString(W,Legend,TEXT("MAGENTA Server | GREEN Display | RED Root | BLUE Native"),nullptr,FColor::White,0.f,true,1.0f);
+    DrawDebugString(W,Legend+FVector(0,0,18),TEXT("YELLOW Plan | CYAN Next Velocity | WHITE input switch"),nullptr,FColor::White,0.f,true,1.0f);
     // Actual root/display trails remain in real world coordinates. Yellow is a
     // conditional scheduler look-ahead, not historical replay or a teleport.
     if (const auto* AMR=Cast<ALocalRubberbandMoverPawn>(Server); AMR && SR && AMR->IsAmrEnabled())
@@ -506,9 +668,10 @@ bool ULocalRubberbandComparisonSubsystem::StartAutoCase(ALocalRubberbandMoverPaw
     if (!P || !SP || !P->GetDisplayAnchor() || !P->GetNativeVisualAnchor() || P->GetTxMaxSpeed()<=0.f) return false;
     auto* Capsule=Cast<UCapsuleComponent>(SP->GetRootComponent());
     if (!Capsule) return false;
+    if (bCheckpointSuite && (!GetWorld()->GetFirstPlayerController() || !GetWorld()->GetFirstPlayerController()->PlayerCameraManager)) return false;
     AutoRadius=Capsule->GetScaledCapsuleRadius();
     const auto C=CurrentAutoCase();
-    if (C.pattern==5)
+    if (!bCheckpointSuite && C.pattern==5)
     {
         const FVector Origin=SP->GetActorLocation();
         AutoWallFace=Origin.X+P->GetTxMaxSpeed()*1.10+AutoRadius;
@@ -526,32 +689,77 @@ bool ULocalRubberbandComparisonSubsystem::StartAutoCase(ALocalRubberbandMoverPaw
         AutoRows.RemoveAt(AutoRows.Len()-1,1);
         AutoRows+=TEXT(",amr_enabled,amr_status,amr_gap_end,amr_missing,amr_replaced,amr_remaining_cm,amr_segments,amr_delivered_cm,server_gap_travel_cm,root_server_error_cm,display_server_error_cm,server_debt_settled,root_synchronized,display_synchronized\n");
     }
-    AutoStart=FPlatformTime::Seconds()+1.0; bAutoStarted=true;
+    if (bCheckpointSuite)
+    {
+        AutoRows.RemoveAt(AutoRows.Len()-1,1);
+        AutoRows+=TEXT(",camera_x,camera_y,camera_z");
+        if (bCheckpointManual) AutoRows+=TEXT(",server_speed_cm_s,display_speed_cm_s,manual_stable\n");
+        else AutoRows+=TEXT("\n");
+    }
+    const double Lead=bCheckpointSuite?TxCheckpoint::Lead(bCheckpointManual,AutoId,CheckpointFirstId):1.0;
+    AutoStart=FPlatformTime::Seconds()+Lead; bAutoStarted=true;
+    if (bCheckpointManual)
+        UE_LOG(LogTemp,Display,TEXT("[AMR Checkpoint] READY %d/%d | case %03d | start in %.0fs%s"),ManualOrdinal(),ManualTotal(),AutoId,Lead,AutoId==CheckpointFirstId?TEXT(" | START MANUAL RECORDING NOW"):TEXT(""));
     return true;
 }
 void ULocalRubberbandComparisonSubsystem::TickAutoCase(ALocalRubberbandMoverPawn* P,ALocalRubberbandMoverPawn* SP,UNetDriver* Driver,double Now)
 {
     if (!SP || !Driver || !SP->GetWorld()->GetNetDriver()) { FinishAutoCase(TEXT("missing_peer")); return; }
     if (!bAutoStarted && bAmrSuite && (Now<AmrWarmupUntil || P->IsAmrEnabled()!=AutoAmrEnabled() || SP->IsAmrEnabled()!=AutoAmrEnabled() || P->GetAmrResult().Generation!=SP->GetAmrResult().Generation)) return;
-    if (!bAutoStarted) { if (!StartAutoCase(P,SP)) FinishAutoCase(TEXT("setup_failed")); return; }
+    if (!bAutoStarted)
+    {
+        if (bCheckpointRecord)
+        {
+            if (!IFileManager::Get().FileExists(*RecordSignal(TEXT("ready"))) && !SaveTest(TEXT("ready\n"),RecordSignal(TEXT("ready")))) { FinishAutoCase(TEXT("record_signal_failed")); return; }
+            if (!IFileManager::Get().FileExists(*RecordSignal(TEXT("recording")))) return;
+        }
+        if (!StartAutoCase(P,SP)) FinishAutoCase(TEXT("setup_failed")); return;
+    }
     const auto C=CurrentAutoCase(); const double T=Now-AutoStart;
-    if (T>=1. && !bAutoLossStarted)
+    if (bCheckpointSuite && !bCheckpointStartChecked && T>=0.)
+    {
+        const FTransform Pose=SP->GetActorTransform();
+        const bool bAligned=FVector::Dist(P->GetActorLocation(),Pose.GetLocation())<=5. && P->GetActorQuat().AngularDistance(Pose.GetRotation())<=FMath::DegreesToRadians(5.) && P->GetVelocity().Size()<=5. && SP->GetVelocity().Size()<=5.;
+        const bool bSame=!CheckpointInitialPose.IsSet() || (FVector::Dist(CheckpointInitialPose.GetValue().GetLocation(),Pose.GetLocation())<=5. && CheckpointInitialPose.GetValue().GetRotation().AngularDistance(Pose.GetRotation())<=FMath::DegreesToRadians(1.));
+        if (!bAligned || !bSame) { UE_LOG(LogTemp,Error,TEXT("[Checkpoint] initial pose mismatch case %d server=%s client=%s"),AutoId,*Pose.GetLocation().ToString(),*P->GetActorLocation().ToString()); FinishAutoCase(TEXT("initial_pose_mismatch")); return; }
+        if (!CheckpointInitialPose.IsSet()) CheckpointInitialPose=Pose;
+        bCheckpointStartChecked=true;
+        if (bCheckpointManual) UE_LOG(LogTemp,Display,TEXT("[AMR Checkpoint] START %d/%d | case %03d"),ManualOrdinal(),ManualTotal(),AutoId);
+    }
+    if (bCheckpointRecord && T>=0. && !bRecordEpochSent)
+    {
+        bRecordEpochSent=true;
+        if (!SaveTest(FString::Printf(TEXT("%.6f\n"),T),RecordSignal(TEXT("epoch")))) { FinishAutoCase(TEXT("record_signal_failed")); return; }
+    }
+    if (T>=(bCheckpointSuite?TxCheckpoint::LossAt:1.) && !bAutoLossStarted)
     {
         bAutoLossStarted=true; AutoLossStart=T;
         if (C.loss>0.)
         {
             OriginalSettings=Driver->PacketSimulationSettings; auto Fault=OriginalSettings; Fault.PktLoss=100; Fault.PktIncomingLoss=0;
             BurstDriver=Driver; bBurst=true; BurstEnd=Now+C.loss; Driver->SetPacketSimulationSettings(Fault);
+            if (bCheckpointManual) UE_LOG(LogTemp,Display,TEXT("[AMR Checkpoint] LOSS START %d/%d | case %03d | t=%.3fs"),ManualOrdinal(),ManualTotal(),AutoId,T);
         }
     }
     if (bAutoLossStarted && !bAutoLossEnded && (C.loss==0. || Now>=BurstEnd))
-    { RestoreNetwork(); bAutoLossEnded=true; AutoLossEnd=T; }
+    {
+        RestoreNetwork(); bAutoLossEnded=true; AutoLossEnd=T;
+        if (bCheckpointManual && C.loss>0.) UE_LOG(LogTemp,Display,TEXT("[AMR Checkpoint] LOSS END %d/%d | case %03d | t=%.3fs"),ManualOrdinal(),ManualTotal(),AutoId,T);
+    }
     const auto& S=SP->GetWorld()->GetNetDriver()->PacketSimulationSettings;
     if (Driver->PacketSimulationSettings.PktLoss!=(bBurst?100:0) || Driver->PacketSimulationSettings.PktIncomingLoss!=0 || S.PktLoss!=0 || S.PktIncomingLoss!=0)
     { FinishAutoCase(TEXT("network_mismatch")); return; }
-    const auto I=T<0.?TxTest::Input{0,0}:TxTest::Intent(C.pattern,T);
+    const auto I=bCheckpointSuite?TxCheckpoint::Intent(C.pattern,T,bAutoLossStarted?AutoLossStart:TxCheckpoint::LossAt,TxCheckpoint::Window(C.condition),bCheckpointManual):T<0.?TxTest::Input{0,0}:TxTest::Intent(C.pattern,T);
     AutoIntent=FVector(I.x,I.y,0.); P->SetTxTestIntent(AutoIntent);
-    if (T>=(bAmrSuite?16.5:6.5)) FinishAutoCase(TEXT("complete"));
+    if (bCheckpointVisualize && !bCheckpointManual && GEngine)
+    {
+        const auto& R=SP->GetAmrResult();
+        const TCHAR* Phase=T<0.?TEXT("PRE-ROLL"):!bAutoLossStarted?TEXT("BEFORE LOSS"):bBurst?TEXT("TX LOSS"):C.loss==0. && T<AutoLossStart+TxCheckpoint::Window(C.condition)?TEXT("NORMAL SHAM"):TEXT("POST LOSS");
+        GEngine->AddOnScreenDebugMessage(912341,.25f,bBurst?FColor::Red:FColor::Cyan,
+            FString::Printf(TEXT("Case %03d / %d | %s | %s | %s | TX %.0f ms | repeat %d\nTrial t %.3f s | input %s | FPS %.0f\nRoot-server %.1f cm | Display-server %.1f cm\n%s | debt %.1f cm | magenta server / green display"),AutoId,AutoCount()-1,PatternName(C.pattern),AutoAmrEnabled()?TEXT("AMR ON"):TEXT("NATIVE"),Phase,C.loss*1000.,C.repeat+1,T,InputLabel(AutoIntent),GetWorld()->GetDeltaSeconds()>0.f?1./GetWorld()->GetDeltaSeconds():0.,FVector::Dist(P->GetActorLocation(),SP->GetActorLocation()),FVector::Dist(DisplayCenter(P),SP->GetActorLocation()),ALocalRubberbandMoverPawn::AmrStatusLabel(R.Status),R.RemainingCm));
+    }
+    // Manual mode finishes in post-tick, after recording the final observation.
+    if (!bCheckpointManual && T>=(bCheckpointSuite?TxCheckpoint::EndAt+TxCheckpoint::VisualHold(bCheckpointManual):bAmrSuite?16.5:6.5)) FinishAutoCase(TEXT("complete"));
 }
 void ULocalRubberbandComparisonSubsystem::ObserveSynchronization(ALocalRubberbandMoverPawn* P,ALocalRubberbandMoverPawn* SP,double Now)
 {
@@ -569,16 +777,23 @@ void ULocalRubberbandComparisonSubsystem::SampleAutoCase(ALocalRubberbandMoverPa
         ObserveSynchronization(P,SP,Now);
         AutoRows+=FString::Printf(TEXT(",%d,%d,%u,%d,%d,%.6f,%d,%.6f,%.6f,%.6f,%.6f,%d,%d,%d"),int(SP->IsAmrEnabled()),int(R.Status),R.GapEnd,R.Missing,R.Replaced,R.RemainingCm,R.RemainingSegments,R.DeliveredCm,R.ServerLossDelta.Size2D(),FVector::Dist(P->GetActorLocation(),SP->GetActorLocation()),FVector::Dist(DisplayCenter(P),SP->GetActorLocation()),int(R.Status==ETxAmrStatus::Applied),int(bRootSynchronized),int(bDisplaySynchronized));
     }
+    if (bCheckpointSuite)
+    {
+        auto* PC=GetWorld()->GetFirstPlayerController();
+        if (PC && PC->PlayerCameraManager) AutoRows+=TEXT(",")+VecRow(PC->PlayerCameraManager->GetCameraLocation());
+        else AutoRows+=TEXT(",nan,nan,nan");
+        if (bCheckpointManual) AutoRows+=FString::Printf(TEXT(",%.6f,%.6f,%d"),SP->GetVelocity().Size(),ManualDisplaySpeed,int(bManualStable));
+    }
     AutoRows+=TEXT("\n");
 }
-void ULocalRubberbandComparisonSubsystem::FinishAutoCase(const TCHAR* Reason)
+void ULocalRubberbandComparisonSubsystem::FinishAutoCase(const TCHAR* Reason,const TCHAR* EndReason,double ActualEnd)
 {
     RestoreNetwork();
     auto* P=DemoPawn.Get(); auto* SP=AutoServer.Get();
     bool bSaved=SaveTest(AutoRows,CaseFile(TEXT("samples")));
     if (P) { P->SetTxTestIntent(FVector::ZeroVector); bSaved=SaveTest(TEXT("wall_time,sim_time_ms,sequence,input_x,input_y\n")+P->TxTickRows,CaseFile(TEXT("client_inputs")))&&bSaved; }
     if (SP) bSaved=SaveTest(TEXT("wall_time,server_frame,sequence,input_x,input_y\n")+SP->TxTickRows,CaseFile(TEXT("server_inputs")))&&bSaved;
-    RecordCase(bSaved?Reason:TEXT("write_failed"),AutoLossStart,AutoLossEnd,P?P->GetTxMaxSpeed():0.,AutoWallFace,AutoRadius,AutoStart);
+    RecordCase(bSaved?Reason:TEXT("write_failed"),AutoLossStart,AutoLossEnd,P?P->GetTxMaxSpeed():0.,AutoWallFace,AutoRadius,AutoStart,ActualEnd,EndReason);
     if (GEditor) GEditor->RequestEndPlayMap();
 }
 
@@ -613,7 +828,8 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
             else return;
         }
         if (!HasMoveKeys(PC)) return;
-        MP->SetDemoCameraPreset(CameraPreset); DemoPawn=MP;
+        if (bAutoSuite && bCheckpointSuite) { PC->SetControlRotation(MP->GetActorRotation()); MP->EnableTxTest(true); MP->SetTxTestIntent(FVector::ZeroVector); }
+        MP->SetDemoCameraPreset(CameraPreset); MP->UseNativeWhenAmrOff(!bAutoSuite || bCheckpointSuite); DemoPawn=MP;
         const int32 Configured=TxDemoSeed.GetValueOnGameThread();
         Random.Initialize(Configured==-1?static_cast<int32>(GetTypeHash(FGuid::NewGuid())&0x7fffffffU):Configured);
         if (auto* Authority=Cast<ALocalRubberbandMoverPawn>(ServerPawn(MP)))
@@ -676,7 +892,7 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
                 FString::Printf(TEXT("AMR ON | %s | No new native sequence gap observed since last burst"),bCanInject?TEXT("Ready for F/G"):TEXT("Busy / warming up")) :
                 FString::Printf(TEXT("AMR ON | %s | %s\nGap end %u | missing %d | validated %d | server window %d frames\nHistorical delta %.1f cm | model error %.1f cm"),
                     bCanInject?TEXT("Ready for F/G"):TEXT("Busy / warming up"),ALocalRubberbandMoverPawn::AmrStatusLabel(Result.Status),Result.GapEnd,Result.Missing,Result.Replaced,Result.WindowFrames,Result.CorrectionCm,Result.ModelErrorCm)):
-                FString(TEXT("AMR OFF | visual-only baseline (M to enable)"));
+                FString(TEXT("AMR OFF | Native Mover (M to enable)"));
             if (Authority->IsAmrEnabled() && !bNoNewGap)
             {
                 AmrStatus+=FString::Printf(TEXT("\nDebt %.1f cm / %d segments | net settled %.1f cm | server gap net travel %.1f cm"),Result.RemainingCm,Result.RemainingSegments,Result.DeliveredCm,Result.ServerLossDelta.Size2D());

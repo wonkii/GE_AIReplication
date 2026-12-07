@@ -44,3 +44,9 @@ Root(Capsule) → NativeVisualAnchor → MitigationVisualAnchor(Display) → Mes
 ## AMR v0.2.1 — Cleanup & Quantitative Validation (2026-12-07)
 
 기존 TX 기준선 및 이동/카메라 알고리즘 유지. `Ravs.RunTxTests` 54회 AMR OFF 및 기존 CSV/분석기 유지. AMR ON은 Mover generated movement에서 순차 차분 속도 적용(순간이동 아님). 별도 `Ravs.RunAmrTests` 108회 OFF/ON 비교 추가. [07](07_AMR_PlayDemo.md), [02](02_Experiment_Guide.md) 참조.
+
+---
+
+## 2026-12-07 — Native 비교 기준선 추가
+
+기존 TX 시각 완화 알고리즘/54회 및 108회 실험 경로는 유지. 새 Checkpoint 및 PlayDemo에서는 OFF가 native visual/camera 경로이며 독립 시각 완화 및 서버 AMR 비활성. 공통 NP 설정·진단 marker/ACK는 유지. [08](08_AMR_Checkpoint_OBS.md) 기준.
