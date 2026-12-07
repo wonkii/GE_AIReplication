@@ -1,5 +1,7 @@
 # 단일 TX Loss 완화 — 현재 구현 (2026-12-07)
 
+> **현행 역할:** AMR OFF 시각 완화 기준선의 사양 및 과거 기록. AMR ON의 서버 차분 Queue/Display 조절은 [07_AMR_PlayDemo.md](07_AMR_PlayDemo.md)의 v0.2.1 현행 절을 참조한다. 아래 v0.1 위치 효과는 폐기된 역사적 방식이다. 현재 랜덤 주입은 기본 OFF, F/G 수동 주입, M 전환, R 랜덤, V 기술 표시 전환이다.
+
 현재 기준: TX Recovery Stabilization + Camera Follow Hotfix + 통합 정리. 예전 R0~R15/RAVS 비교 모드는 사용하지 않는다. 상세 이력은 [01](01_Development_History.md), 실행은 [02](02_Experiment_Guide.md), 실측은 [03](03_Experiment_Results.md), 다음 작업은 [04](04_Research_Roadmap.md). 이전 Cleanup 시점의 사양은 [보관본](../Legacy/Ravs/TX_Cleanup_20261207.md).
 
 ## 목적과 한계
@@ -28,3 +30,17 @@ Root(Capsule) → NativeVisualAnchor → MitigationVisualAnchor(Display) → Mes
 
 ## 확인 상태
 최신 실제 54회 실험은 Stabilization 기준으로 18 BASELINE_OK, 25 PASS_TARGETS, 11 CHECK. Camera Follow Hotfix 이후 별도 카메라 좌표 실측 및 UE 전체 빌드는 제공되지 않았다. 이번 정리는 이동 로직과 판정 기준을 변경하지 않았다. 현재 실측 결과를 최종 카메라 수정 버전의 새 측정으로 간주하지 않는다.
+
+
+---
+
+## AMR v0.1 추가 (2026-12-07)
+
+위 내용은 AMR OFF에서 유지되는 기존 TX 시각 완화 기준선이다. 최신 `Ravs.PlayDemo`는 AMR ON/랜덤 OFF, 수동 F/G/M/R 조작 및 Yellow 서버 검증 후보를 추가했다. 서버에서 180개 입력 이력을 별도 RPC로 받아 제한된 서버 프레임 슬롯 안의 누락 입력을 재계산하고 Mover 위치 효과를 요청한다. 전체 native rollback/velocity/전투 복구는 미구현이고 UE 빌드 및 실제 적용은 미검증이다. 기존 시각 완화/카메라 및 54회 자동 기준선은 유지. [07_AMR_PlayDemo](07_AMR_PlayDemo.md) 참조.
+
+
+---
+
+## AMR v0.2.1 — Cleanup & Quantitative Validation (2026-12-07)
+
+기존 TX 기준선 및 이동/카메라 알고리즘 유지. `Ravs.RunTxTests` 54회 AMR OFF 및 기존 CSV/분석기 유지. AMR ON은 Mover generated movement에서 순차 차분 속도 적용(순간이동 아님). 별도 `Ravs.RunAmrTests` 108회 OFF/ON 비교 추가. [07](07_AMR_PlayDemo.md), [02](02_Experiment_Guide.md) 참조.

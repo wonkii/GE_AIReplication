@@ -3,7 +3,9 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
 #include "MoverSimulationTypes.h"
+#include "MoveLibrary/MovementUtilsTypes.h"
 #include "TxRecoveryState.h"
+#include "MovementRecovery/TxAmrTypes.h"
 #include "LocalRubberbandMoverPawn.generated.h"
 
 class UCapsuleComponent;
@@ -33,11 +35,19 @@ public:
     USceneComponent* GetNativeVisualAnchor() const;
     USceneComponent* GetDisplayAnchor() const;
     FVector GetVisualBaseLocation() const { return VisualBaseLocation; }
+    FQuat GetVisualBaseRotation() const { return VisualBaseRotation; }
+    USkeletalMeshComponent* GetDemoMesh() const { return Mesh.Get(); }
     const TCHAR* GetRecoveryLabel() const;
     bool IsRecoveryIdle() const { return Recovery.phase == TxRecovery::Phase::Normal; }
     // Demo camera presets: 1/2/3 = near/mid/far.
     bool SetDemoCameraPreset(int32 Preset);
     bool IsComparisonReady() const { return bReady; }
+    bool IsAmrEnabled() const { return (AmrGeneration&1u)!=0; }
+    bool IsAmrBusy() const { return AmrResult.Status==ETxAmrStatus::AwaitingHistory || AmrResult.Status==ETxAmrStatus::Queued; }
+    const FTxAmrResult& GetAmrResult() const { return AmrResult; }
+    static const TCHAR* AmrStatusLabel(ETxAmrStatus Status);
+    void SetAmrDemoEnabled(bool bEnable); // authority only; explicitly armed by editor demo
+
 #if WITH_EDITOR
     void EnableTxTest(bool bEnable) { bTestInput=bEnable; }
     void SetTxTestIntent(FVector Intent) { TestIntent=Intent; }
@@ -78,6 +88,38 @@ private:
     int32 DemoCameraPreset=0;
     UFUNCTION() void ObserveServerInput(const FMoverTimeStep& Step, const FMoverInputCmdContext& Cmd);
     UPROPERTY(Replicated) uint32 ConsumedInputSequence=0;
+    UPROPERTY(Replicated) uint32 AmrGeneration=0;
+    UPROPERTY(Replicated) FTxAmrResult AmrResult;
+    UFUNCTION(Server, Unreliable) void ServerSubmitAmrHistory(uint32 Generation,uint32 FirstSequence,const TArray<uint8>& Packed);
+    void RecordAmrInput(uint32 Sequence,const FVector& Intent,bool bJump);
+    void SendAmrHistory();
+    void ObserveAmrFrame(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd);
+    void TryAmrRecovery(const FTxAmrFrame& Current);
+    void BindAmrMovement();
+    UFUNCTION() void ProcessAmrMovement(const FMoverTickStartData& StartState,const FMoverTimeStep& Step,FProposedMove& Proposed);
+    void AdvanceAmrDebt(const FTxAmrFrame& Current);
+    void UpdateAmrPreview(const FTxAmrFrame& Current);
+    TArray<FVector> AmrDebt;
+    FVector AmrPendingStart=FVector::ZeroVector,AmrPendingLive=FVector::ZeroVector,AmrPendingVelocity=FVector::ZeroVector;
+    double AmrPendingDt=0.;
+    int32 AmrPendingFrame=INDEX_NONE,AmrProgressStart=0;
+    bool bAmrHookBound=false;
+    FVector AmrClientPlanVelocity=FVector::ZeroVector;
+public:
+    FVector GetAmrClientPlanVelocity() const { return AmrClientPlanVelocity; }
+private:
+    void FinishAmr(ETxAmrStatus Status);
+    bool IsAmrSegmentSafe(const FVector& From,const FVector& To);
+    const FTxAmrFrame* FindAmrFrame(int32 Frame) const;
+    const FTxAmrSample* FindAmrSample(uint32 Sequence) const;
+    TArray<FTxAmrSample> AmrClientHistory,AmrReceivedHistory;
+    TArray<FTxAmrFrame> AmrLedger;
+    TxAmr::Plan AmrPlan;
+    uint32 AmrClientGeneration=0,AmrAnchorSequence=0,AmrFreshSequence=0,AmrEpisodeAck=0;
+    int32 AmrAnchorFrame=0,AmrFreshFrame=0,AmrCloseFrame=0;
+    double AmrLastSend=-100.,AmrLastReceive=-100.,AmrSendUntil=0.;
+    bool bAmrLongWait=false;
+
     uint32 ProducedInputSequence=0;
     TxRecovery::State Recovery;
     FVector VisualBaseLocation=FVector::ZeroVector;

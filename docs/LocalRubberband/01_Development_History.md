@@ -1,6 +1,6 @@
 # RAVS 개발 및 알고리즘 변경 이력
 
-> 현재 기준(2026-12-07): [단일 TX Loss 완화](05_TX_Recovery.md). 아래 기존 기준일/버전과 명령은 당시 이력이며, 01~04의 마지막 추가 절 및 05가 현행이다.
+> 현재 기준: AMR v0.2.1 (2026-12-07). [05: 시각 완화 기준선](05_TX_Recovery.md), [07: AMR 현행 사양](07_AMR_PlayDemo.md). 아래 이전 버전의 명령과 수치는 역사적 기록이며 최신 추가 절을 우선한다.
 
 
 기준일: 2026-12-06 · 기준 구현: v2.4.2 · 다음 개발: v3.0 (계획)
@@ -335,3 +335,33 @@ R11의 낮은 임계값은 90° 조건의 수용 보정을 늘렸지만 최대 �
 
 ## 2026-12-07 — 프로젝트 통합 정리
 - 업로드된 AIReplication.zip에 위 패치를 시간순 통합. 기존 별도 RAVS 가이드는 Legacy/Ravs로 보관. 현행 사양은 05로 통일하고 과거 이력은 보존. 미사용 비반영 C++ `IsRecovering()` 및 호출되지 않는 카메라 preset 0 백업/복구 분기 제거(1~3 동작 유지). 캐시 삭제. Blueprint 호환 클래스와 다른 연구 모듈 유지. 세부 검증은 [정리 기록](06_Cleanup_Audit.md).
+
+
+---
+
+## AMR v0.1 — 서버 입력 기반 실제 이동 복구 데모 (2026-12-07)
+
+[07_AMR_PlayDemo](07_AMR_PlayDemo.md) 신규. 기존 시각 완화 및 카메라 유지. 최근 입력 이력 180개, owner RPC, 서버 시간 슬롯 ledger, 평면 차분 replay 및 검증, Mover InstantMovementEffect 권위 위치 반영 요청, Yellow 후보, F/G/M/R 수동 비교를 연결했다. 엔진 독립 C++ 테스트 통과, UE 빌드/PIE 미검증. 정적 평지 전용 위치 복구 후보이며 native 전체 롤백은 아니다. 기존 54회 자동 suite는 AMR OFF로 유지한다.
+
+### AMR v0.1.1 — Presentation / Safety Diagnostics
+
+Added side/technical/overlay views (V), visual-only server-position mesh proxy, position-sampled speed and POP trails, persistent verified target and red safety rejection marker. Kept v0.1 acceptance predicates unchanged. See `07_AMR_PlayDemo.md` for limitations and operation. UE build/PIE verification pending.
+
+### AMR v0.1.2 — 실제 좌표와 복구 방향 표시 (2026-12-07)
+
+SIDE 및 +150cm 월드 Y 오프셋 제거, 기본 실제 좌표 모드/TECHNICAL 전환, 근접 서버 포즈 복제본 숨김, 서버/Display 궤적 선 두께 구분, Display 전용 POP!, Yellow 목표 Capsule을 발밑 차분 보정 점선 화살표로 교체. Queued/Applied/ApplyUnconfirmed를 예정/관측된 과거/미확인 과거 표시로 분리. 안전성 정책 및 Mover 순간 이동 효과는 변경하지 않음. 기존 엔진 독립 테스트 통과, UE/PIE 검증 대기. [07_AMR_PlayDemo](07_AMR_PlayDemo.md) 최신 절 참조.
+
+### AMR v0.2 — Progressive Input Recovery (2026-12-07)
+- 동일 슬롯 차분 검증 유지, 순간이동 효과 대신 순서가 보존된 signed movement debt 및 Mover proposed velocity 결합.
+- 속력 예산 55:45, 매 프레임 충돌 검증과 실제 위치 정산, Display 상대 오차 기반 양방향 시각 조정.
+- 실제 위치 Trail 유지, 조건부 노란색 계획 및 하늘색 Display 속도 표시. UE 빌드/PIE 미검증; C++17 합성 테스트/ASan/UBSan 통과.
+- 전체 롤백, 별도 클라이언트 Capsule 서버 과거 이동 FIFO, 동적 환경 및 게임 판정 복구 미구현. 정책 및 사용법은 [07 AMR](07_AMR_PlayDemo.md)의 v0.2 및 현행 절.
+
+
+---
+
+## AMR v0.2.1 — Cleanup & Quantitative Validation (2026-12-07)
+
+- v0.2.1은 v0.2 알고리즘 고정 정리/계측 버전. ServerLiveVelocity, ServerObservedFrame, FTrailPoint::Speed 제거; ServerObservedVelocity는 Display pacing에 필요하여 유지. FinishAmr 로그 분기 통합, 오래된 주석 정정.
+- 서버 Queue 완료/Root 위치 수렴/Display 위치 수렴 별도 관측. 기존 54회 OFF 실험과 별도로 108회 paired AMR 실험 추가.
+- 루트 README 설명을 [07](07_AMR_PlayDemo.md)로 통합. [06](06_Cleanup_Audit.md) 자료 누락 상태 명시. UE 실측 미수행.

@@ -1,6 +1,6 @@
 # RAVS 실행 및 실험 가이드
 
-> 현재 기준(2026-12-07): [단일 TX Loss 완화](05_TX_Recovery.md). 아래 기존 기준일/버전과 명령은 당시 이력이며, 01~04의 마지막 추가 절 및 05가 현행이다.
+> 현재 기준: AMR v0.2.1 (2026-12-07). [05: 시각 완화 기준선](05_TX_Recovery.md), [07: AMR 현행 사양](07_AMR_PlayDemo.md). 아래 이전 버전의 명령과 수치는 역사적 기록이며 최신 추가 절을 우선한다.
 
 
 기준일: 2026-12-06 · 기준 구현: v2.4.2 · 다음 개발: v3.0 (계획)
@@ -546,3 +546,44 @@ python Scripts/Analysis/analyze_tx_tests.py "Saved/TxTests/<GUID>" --out tx_test
 - 손실 전체 구간의 60Hz 보간 경로 길이 오차 ≤max(5cm, 정상 경로의 5%), 최대 속력 오차 ≤max(25cm/s, 정상 최대 속력의 5%), 최대 상대 경로 오차 ≤max(5cm, 정상 경로의 5%). 복구 구간 최대 표시 속력 ≤MaxSpeed+625cm/s(코드의 보정 상한과 별개인 기존 판정). 최종 Display-Native/Display-Root/Root-Server 각각 1cm 이내, ACK 진행 및 복구 종료 관측. 벽 테스트 접촉 관측과 샘플 관통 ≤2cm. 서버 번호 역행/프레임 중복/입력 내용 불일치 0. 방향 반응 시간은 별도 보고.
 - `BASELINE_OK`는 정상 대조군, `PASS_TARGETS`는 손실 목표 통과. `CHECK` 및 `INVALID_*`, `NO_BASELINE`, `INCOMPLETE`는 통과 아님. 정상 backlog·거리와 독립 이동 진단은 추가 지표이며 통과 기준에는 포함되지 않는다. 입력 관측은 경로 승인과 다르다.
 - 카메라 핫픽스 후에는 정상 직선·방향 전환·손실/복구·C키·벽 근처의 시각 검증을 수행한다. 기존 실측 CSV는 카메라 자체를 기록하지 않는다.
+
+
+---
+
+## AMR v0.1 — 현행 PlayDemo (2026-12-07)
+
+새 증분 패치 적용 및 전체 C++ 빌드 후 `Ravs.PlayDemo`. 기본 AMR ON / 랜덤 OFF, F=TX1200ms, G=TX250ms, M=AMR ON/OFF, R=랜덤, C=카메라. 기존 시각 완화와 동일 pawn으로 비교한다. 자홍 서버 위치와 노랑 검증 목표를 구분한다. [새 실행·검증 가이드](07_AMR_PlayDemo.md)가 PlayDemo 실행에 우선한다. `Ravs.RunTxTests`는 기존 AMR OFF 54회 기준선이며 AMR 신규 정량 실험과 구분한다.
+
+### AMR v0.2 수동 PlayDemo
+기존 자동 54회는 AMR OFF 유지. `Ravs.PlayDemo`에서 AMR ON/OFF를 별도 시험한다. Floor Static 평지에서 F 1200ms, G 250ms; S→D, S 유지, D→S, 정지와 벽 접근을 비교한다. HUD queue 완료/중단 사유와 실제 자홍/녹색 위치, 노란 예상 경로 및 하늘색 표시 속도 화살표 확인. 동시 동일 입력 ON/OFF 비교 기능은 아직 없다. 루트 README v0.2 참조.
+
+
+---
+
+## AMR v0.2.1 — Cleanup & Quantitative Validation (2026-12-07)
+
+### 현재 실행
+
+기존 맵의 Floor Mobility=Static 확인, Development Editor Win64 전체 빌드. `Ravs.PlayDemo`는 수동 검증. 자동 실행 전 PIE 종료, 손실/입력에 개입하지 않는다. 먼저 수동 AMR에서 `[AMR PIR] generated movement hook bound=1`과 실제 이동 확인.
+
+- `Ravs.RunTxTests`: 이전 54회 AMR OFF, 6.5초 관측 유지.
+- `Ravs.RunAmrTests`: 6 패턴(STRAIGHT, START, STOP, TURN90, REVERSE, WALL) × 3 네트워크(정상 sham, TX 250ms, TX 1200ms) × 3 반복 × OFF/ON = 108회. 매 case fresh PIE, 같은 입력 스크립트, 독립 실제 실행(동일 패킷/프레임 보장 아님). case ID=기존 ID×2+mode(OFF=0/ON=1). t=1 손실, t=1.10 전환, t=3 입력 종료, t=16.5 측정 종료. AMR 모드/복제 generation 일치 후 시작. 네트워크 mismatch 등 인프라 실패 시 worker 중단. `Ravs.StopTxTests`는 양쪽 suite 중단.
+- 결과: `Saved/AmrTests/<GUID>/case_NNN_{meta,samples,client_inputs,server_inputs}.csv`, `suite_status.txt`. 아래 명령의 경로는 실제 GUID로 교체.
+
+```powershell
+python Scripts/Analysis/analyze_amr_tests.py "Saved/AmrTests/<GUID>" --out "Saved/AmrTests/<GUID>/amr_test_summary.csv"
+```
+
+병렬 실행: 기존 runner에 `--amr` 추가. Editor 전부 종료 후 프로젝트 루트에서 실행. 엔진 설치 경로가 기본과 다르면 `--editor`로 지정. 기존 `--workspace`, `--base-port`, `--keep-workers` 유지.
+
+```powershell
+python Scripts/Testing/run_tx_parallel.py --amr --workers 2 --timeout 5400
+```
+
+`Saved/AmrParallel/<run>/`에 worker CSV/로그/manifest, `amr_test_summary.csv`, `amr_test_summary_pairs.csv` 생성. 기존 TX runner는 `--amr` 없이 동작. 1~4 worker 지원; 동일 pair 및 정상망 reference는 동일 worker. 원본 Saved는 복제하지 않으며 실패 시 worker 폴더 보존.
+
+### 지표
+- Queue 완료 시간(Applied), 최종 status, missing/replaced, 남은 debt 및 signed net progress, server gap 순변위.
+- Root/Display 대 서버 3D 거리 최대/최종/시간적분(AUC), 입력 종료 이후 최종 연속 동기화 구간 시작의 손실 종료 기준 시간(미수렴은 빈 셀), fallback 샘플 수.
+- 동일 mode/pattern/repeat 정상망 sham 대비 서버 수평 최종 순변위 오차. 경로 전체 손실이나 개선율이 아니라 끝점 오차다. OFF/ON 차이=ON-OFF, 작을수록 좋은 오차/시간 지표에 한해 음수 개선. 독립 실행이므로 실측 시작 시각 및 프레임 차이가 남는다.
+- `MEASURED`는 측정 유효성이지 알고리즘 성공 판정 아님. 누락/중복/모드/조건/시간/샘플 간격/손실 플래그 위반은 분석 실패, rejected/no gap/미수렴은 유효한 결과로 포함. 자동 suite의 실제 UBT/PIE 실행은 아직 미검증.

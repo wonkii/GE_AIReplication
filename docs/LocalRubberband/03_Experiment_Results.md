@@ -1,6 +1,6 @@
 # RAVS 실험 결과 및 검증 이력
 
-> 현재 기준(2026-12-07): [단일 TX Loss 완화](05_TX_Recovery.md). 아래 기존 기준일/버전과 명령은 당시 이력이며, 01~04의 마지막 추가 절 및 05가 현행이다.
+> 현재 기준: AMR v0.2.1 (2026-12-07). [05: 시각 완화 기준선](05_TX_Recovery.md), [07: AMR 현행 사양](07_AMR_PlayDemo.md). 아래 이전 버전의 명령과 수치는 역사적 기록이며 최신 추가 절을 우선한다.
 
 
 기준일: 2026-12-06 · 기준 구현: v2.4.2 · 다음 개발: v3.0 (계획)
@@ -481,3 +481,23 @@ All 90 trials included. Trial 58 normal R14 peak 12.616116 cm; immediately prece
 손실 조건 통과율 11.1%→69.4%, 250ms 18/18, 1200ms 7/18. 장기 방향 전환은 0/3씩. 정상 직선 대표 회차의 ACK backlog 중앙값 13→19, Root-Server 거리 중앙값 96→144cm(이전 원시 로그와 현재 진단 열 비교). 입력 이력 확대의 비용을 재검토해야 한다. 샘플 벽 관통 0은 프레임 사이 관통이 없음을 입증하지 않으며 독립 경로 서버 승인도 아니다.
 
 오프라인 감지 replay(`Validation/previous_trace_detection_replay.csv`)는 이전 로그 기반으로 실제 새 네트워크 동작을 검증하지 않는다. Camera Follow Hotfix 및 통합 정리 후에는 새 UE 실측을 하지 않았다. 카메라 시각 확인은 별도로 필요하다.
+
+
+---
+
+## AMR v0.1 — 엔진 독립 검증 (2026-12-07)
+
+`Scripts/Testing/test_tx_amr_core.cpp` C++17 GCC `-Wall -Wextra -Werror`, AddressSanitizer/UBSan 통과. 합성 54슬롯에서 동일 직진 hold 차분 0cm, 미실행 슬롯 직진 +540cm, 90도 (-420.68,+420.68)cm, 반전 -738.4cm, 정지 -457.04cm. 입력 범위, 슬롯 수, 부분 복구, 역순 거절 테스트 포함. 이는 UE 실측이 아니다. UHT/UBT/PIE와 서버 실제 이동 반영은 미검증이며 이전 Stabilization 54회 수치를 AMR 결과로 사용하지 않는다. 상세 [07](07_AMR_PlayDemo.md).
+
+### AMR v0.2 사전 검사 (합성 테스트, PIE 결과 아님)
+GCC C++17 `-Wall -Wextra -Werror`, ASan/UBSan 통과. 20개 단일 debt/현재 방향 합성 사례에서 600cm/s, 2048cm/s² 제한, signed debt 정산 및 0.35cm 허용 오차 내 종료 확인(최장 167 frame). 클라이언트 감속/가속 및 기존 차분 검증 테스트 통과. UE 실행 및 실제 성능 수치 없음.
+
+
+---
+
+## AMR v0.2.1 — Cleanup & Quantitative Validation (2026-12-07)
+
+### 현재 검증 범위
+- 기존 v0.2 C++17 코어 20 합성 사례 및 입력/시간/속력 제한 회귀 통과. 최대 167 frame은 합성 결과, UE 실측 아님.
+- 신규 관측/108 case worker 분할 C++ 테스트 통과. Python 분석기 및 worker routing 3개 unittest 통과(108 합성 측정, 54 pair 및 누락 사례 검출). 실제 AMR 108회 결과는 아직 없다.
+- 과거 `Validation/Runs/`, `Validation/previous_trace_detection_replay.csv`, `Tests/`는 현재 업로드 ZIP에 없다. 이전 결과/수치는 역사적 요약으로만 보존, 원본 보관 여부는 확인할 수 없음. 별도 백업이 있다면 복원 권장. 가상의 원본을 생성하지 않는다.

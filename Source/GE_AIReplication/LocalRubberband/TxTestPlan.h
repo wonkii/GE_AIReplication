@@ -8,6 +8,14 @@ inline int NextForWorker(int start,int worker,int workers) {
     for(int i=start;i<Count;++i) if((i/Conditions)%workers==worker) return i;
     return Count;
 }
+// Paired OFF/ON cases share pattern, network condition, repeat and worker.
+constexpr int AmrCount=Count*2;
+inline Case GetAmr(int id) { auto c=Get(id/2); c.id=id; return c; }
+inline bool AmrEnabled(int id) { return (id%2)!=0; }
+inline int NextAmrForWorker(int start,int worker,int workers) {
+    for(int i=start;i<AmrCount;++i) if((i/(2*Conditions))%workers==worker) return i;
+    return AmrCount;
+}
 struct Input { double x,y; };
 // Loss onset at 1s, movement changes at 1.10s; same time in normal sham.
 inline Input Intent(int p,double t) {

@@ -1,5 +1,7 @@
 # 문서 안내
 
+- **최신 데모 후보:** [AMR v0.2.1 — 순차 차분 이동 복구 및 PlayDemo](LocalRubberband/07_AMR_PlayDemo.md) (UE 빌드/PIE 미검증, 시각 완화 기준선 유지). [AMR 108회 자동 비교](LocalRubberband/02_Experiment_Guide.md).
+
 - **현행 로컬 러버밴딩:** [단일 TX Loss 완화 — 사양](LocalRubberband/05_TX_Recovery.md) · [실행 및 실험](LocalRubberband/02_Experiment_Guide.md) · [실측 결과](LocalRubberband/03_Experiment_Results.md) · [후속 계획](LocalRubberband/04_Research_Roadmap.md)
 - **개발 이력:** [누적 개발 기록](LocalRubberband/01_Development_History.md) · [선행 연구](LocalRubberband/00_Pre_RAVS_Research.md) · [통합 정리 기록](LocalRubberband/06_Cleanup_Audit.md) · [옛 RAVS 가이드(보관)](Legacy/Ravs/README.md)
 

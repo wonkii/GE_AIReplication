@@ -21,8 +21,8 @@ MAP = '/Game/SCB/LocalRubberband/Lv_LocalRubberbandCompare'
 DIRS = ('Config', 'Content', 'Source', 'Plugins', 'Binaries', 'Build', 'Shaders', 'Resources', 'Scripts', 'Tools')
 
 
-def assigned(index, workers):
-    return {i for i in range(COUNT) if (i // 3) % workers == index}
+def assigned(index, workers, amr=False):
+    return {i for i in range(108 if amr else COUNT) if (i // (6 if amr else 3)) % workers == index}
 
 
 def port_available(port):
@@ -49,14 +49,14 @@ def clone_project(project, target):
     p.write_text('[/Script/UnrealEd.EditorPerformanceSettings]\nbThrottleCPUWhenNotForeground=False\n', encoding='utf-8')
 
 
-def worker_args(editor, clone, project_name, index, count, port, log):
+def worker_args(editor, clone, project_name, index, count, port, log, amr=False):
     return [str(editor), str(clone / project_name), MAP,
             '-unattended', '-NoSplash', '-NoSound', '-NoLiveCoding', '-TxAutoWorker',
-            f'-ABSLOG={log}', f'-TxWorkerIndex={index}', f'-TxWorkerCount={count}', f'-TxWorkerPort={port}']
+            f'-ABSLOG={log}', f'-TxWorkerIndex={index}', f'-TxWorkerCount={count}', f'-TxWorkerPort={port}'] + (['-AmrAutoSuite'] if amr else [])
 
 
-def run_dirs(clone):
-    root = clone / 'Saved/TxTests'
+def run_dirs(clone, amr=False):
+    root = clone / ('Saved/AmrTests' if amr else 'Saved/TxTests')
     return sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
 
 
@@ -94,7 +94,7 @@ def monitor(workers, timeout, startup_timeout):
         now = time.monotonic()
         counts = []
         for w in workers:
-            dirs = run_dirs(w['clone'])
+            dirs = run_dirs(w['clone'], w.get('amr',False))
             counts.append(sum(len(list(d.glob('case_*_meta.csv'))) for d in dirs))
             p = w['process']
             if p.poll() is None:
@@ -131,14 +131,15 @@ def cleanup_workspace(workspace):
             time.sleep(1)
 
 
-def collect(workers, output, analyzer):
+def collect(workers, output, analyzer, amr=False):
+    expected_count = 108 if amr else COUNT
     copied = []
     records = []
     usable_ids = set()
     for w in workers:
         target = output / f'worker_{w["index"]:02d}'
         target.mkdir(exist_ok=True)
-        dirs = run_dirs(w['clone'])
+        dirs = run_dirs(w['clone'], w.get('amr',False))
         item = dict(worker=w['index'], port=w['port'], expected=sorted(w['expected']),
                     exit_code=w['process'].poll() if w.get('process') else None, issue=w.get('issue'), recorded=[], status='missing')
         if len(dirs) != 1:
@@ -159,7 +160,7 @@ def collect(workers, output, analyzer):
                 item['issue'] = str(e)
         records.append(item)
     analysis_rc = None
-    summary = output / 'tx_test_summary.csv'
+    summary = output / ('amr_test_summary.csv' if amr else 'tx_test_summary.csv')
     if usable_ids:
         analysis_rc = subprocess.run([sys.executable, str(analyzer), *map(str, copied), '--out', str(summary)], check=False).returncode
     verdicts = {}
@@ -171,11 +172,11 @@ def collect(workers, output, analyzer):
                 verdicts[v] = verdicts.get(v, 0) + 1
                 status = row['status']
                 statuses[status] = statuses.get(status, 0) + 1
-    complete = len(usable_ids) == COUNT and analysis_rc == 0 and all(r['status']=='finished' and not r['issue'] and r['exit_code']==0 and r['recorded']==r['expected'] for r in records)
+    complete = len(usable_ids) == expected_count and analysis_rc == 0 and all(r['status']=='finished' and not r['issue'] and r['exit_code']==0 and r['recorded']==r['expected'] for r in records)
     measured = statuses.get('complete', 0)
-    evaluated = sum(verdicts.get(v, 0) for v in ('BASELINE_OK', 'BASELINE_CHECK', 'PASS_TARGETS', 'CHECK'))
-    validation_complete = complete and measured == COUNT and evaluated == COUNT
-    report = dict(execution_complete=complete, recorded_cases=len(usable_ids), expected_cases=COUNT,
+    evaluated = sum(verdicts.get(v, 0) for v in (('MEASURED',) if amr else ('BASELINE_OK', 'BASELINE_CHECK', 'PASS_TARGETS', 'CHECK')))
+    validation_complete = complete and measured == expected_count and evaluated == expected_count
+    report = dict(execution_complete=complete, recorded_cases=len(usable_ids), expected_cases=expected_count,
                   measurement_complete_cases=measured, evaluated_cases=evaluated,
                   validation_complete=validation_complete, case_status_counts=statuses,
                   analysis_exit_code=analysis_rc, verdict_counts=verdicts, workers=records)
@@ -193,11 +194,12 @@ def main():
     ap.add_argument('--startup-timeout', type=float, default=600, help='Seconds before first run directory must exist')
     ap.add_argument('--timeout', type=float, default=1800, help='Maximum seconds per worker including startup')
     ap.add_argument('--workspace', type=Path, help='Parent directory for temporary project copies (outside original project)')
+    ap.add_argument('--amr', action='store_true', help='Run paired AMR OFF/ON 108 cases')
     ap.add_argument('--keep-workers', action='store_true')
     args = ap.parse_args()
     project = args.project.resolve(); editor = args.editor.resolve()
     name = 'GE_AIReplication.uproject'
-    analyzer = project / 'Scripts/Analysis/analyze_tx_tests.py'
+    analyzer = project / ('Scripts/Analysis/analyze_amr_tests.py' if args.amr else 'Scripts/Analysis/analyze_tx_tests.py')
     if not (project / name).is_file() or not editor.is_file() or not analyzer.is_file():
         ap.error('Project, editor, or analyzer not found; check --project and --editor.')
     if not (project / 'Binaries/Win64/UnrealEditor-GE_AIReplication.dll').is_file():
@@ -221,7 +223,7 @@ def main():
     size = sum(f.stat().st_size for n in DIRS if (project/n).is_dir() for f in (project/n).rglob('*') if f.is_file())
     if shutil.disk_usage(parent).free < size*args.workers + 2*1024**3:
         ap.error('Insufficient workspace disk space for worker copies.')
-    output = project / 'Saved/TxParallel' / (time.strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8])
+    output = project / ('Saved/AmrParallel' if args.amr else 'Saved/TxParallel') / (time.strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8])
     output.mkdir(parents=True)
     workspace = Path(tempfile.mkdtemp(prefix='tx_workers_', dir=parent))
     workers = []
@@ -231,10 +233,10 @@ def main():
             clone = workspace / f'worker_{i:02d}'
             print(f'Preparing worker {i}: {clone}', flush=True)
             clone_project(project, clone)
-            workers.append(dict(index=i, port=port, clone=clone, expected=assigned(i,args.workers)))
+            workers.append(dict(index=i, port=port, clone=clone, expected=assigned(i,args.workers,args.amr), amr=args.amr))
         for w in workers:
             log = output / f'worker_{w["index"]:02d}_editor.log'
-            command = worker_args(editor,w['clone'],name,w['index'],args.workers,w['port'],log)
+            command = worker_args(editor,w['clone'],name,w['index'],args.workers,w['port'],log,args.amr)
             print(f'Starting worker {w["index"]} on port {w["port"]}',flush=True)
             w['process'] = subprocess.Popen(command, cwd=w['clone'])
             w['started'] = time.monotonic()
@@ -249,7 +251,7 @@ def main():
         for w in workers:
             if w.get('process'): stop_process(w['process'])
         # If collection itself fails, leave copies intact for manual retrieval.
-        report = collect(workers,output,analyzer)
+        report = collect(workers,output,analyzer,args.amr)
         if args.keep_workers or not report['validation_complete']:
             report['workspace_cleanup'] = 'retained'
             report['workspace_path'] = str(workspace)

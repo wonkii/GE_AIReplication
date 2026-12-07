@@ -223,6 +223,8 @@ void ALocalRubberbandMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMo
     if (bTestInput && bLocal && GetLocalRole()==ROLE_AutonomousProxy)
         TxTickRows+=FString::Printf(TEXT("%.6f,%d,%u,%.6f,%.6f\n"),FPlatformTime::Seconds(),SimTimeMs,ProducedInputSequence,Intent.X,Intent.Y);
 #endif
+    if (bLocal && GetLocalRole()==ROLE_AutonomousProxy && IsAmrEnabled())
+        RecordAmrInput(ProducedInputSequence,Intent,Input.bIsJumpPressed||Input.bIsJumpJustPressed);
 }
 FVector ALocalRubberbandMoverPawn::GetVelocity() const
 {
@@ -239,6 +241,7 @@ void ALocalRubberbandMoverPawn::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
     UpdateRecoveryPresentation(DeltaSeconds);
+    SendAmrHistory();
     // Only the position follows Display; retain the original root/control
     // orientation policy. Do not inherit the display's speculative yaw.
     CameraFollowAnchor->SetWorldRotation(Capsule->GetComponentQuat());
@@ -278,6 +281,8 @@ void ALocalRubberbandMoverPawn::GetLifetimeReplicatedProps(TArray<FLifetimePrope
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,ConsumedInputSequence,COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,AmrGeneration,COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,AmrResult,COND_OwnerOnly);
 }
 
 void ALocalRubberbandMoverPawn::ObserveServerInput(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd)
@@ -292,7 +297,8 @@ void ALocalRubberbandMoverPawn::ObserveServerInput(const FMoverTimeStep& Step,co
         TxTickRows+=FString::Printf(TEXT("%.6f,%d,%u,%.6f,%.6f\n"),FPlatformTime::Seconds(),Step.ServerFrame,Marker?Marker->Sequence:0u,V.X,V.Y);
     }
 #endif
-    // Observation only: server consumes native NP inputs at its own fixed tick rate.
+    if (IsAmrEnabled()) ObserveAmrFrame(Step,Cmd);
+    // Native ACK remains independent of AMR: receipt is not approval.
     // A held/repeated command must not look like a fresh acknowledgement.
     if (const auto* Marker=Cmd.InputCollection.FindDataByType<FTxInputSequence>())
         if (Marker->Sequence!=0 && TxRecovery::IsNewer(Marker->Sequence,ConsumedInputSequence)) ConsumedInputSequence=Marker->Sequence;
@@ -326,6 +332,7 @@ void ALocalRubberbandMoverPawn::FollowNativePresentation(const FVector& Native,c
         MitigationVisualAnchor->SetRelativeLocationAndRotation(FVector::ZeroVector,FRotator::ZeroRotator);
     }
     bIsolated=false;
+    AmrClientPlanVelocity=FVector::ZeroVector;
     DisplayPosition=Native;
     DisplayVelocity=FVector(Velocity.X,Velocity.Y,0.);
     DisplayYaw=(NativeVisualAnchor->GetComponentQuat()*VisualBaseRotation.Inverse()).Rotator().Yaw;
@@ -358,6 +365,7 @@ bool ALocalRubberbandMoverPawn::IsDisplayPositionSafe(const FVector& Candidate,c
 
 void ALocalRubberbandMoverPawn::UpdateRecoveryPresentation(float Dt)
 {
+    AmrClientPlanVelocity=FVector::ZeroVector;
     if (!bReady) return;
     if (!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy)
     {
@@ -380,16 +388,29 @@ void ALocalRubberbandMoverPawn::UpdateRecoveryPresentation(float Dt)
     const bool bNativeJump=bPresentationInitialized && PreviousPhase==TxRecovery::Phase::Normal
         && TxRecovery::IsNativeJump({NativeDelta.X,NativeDelta.Y},Settings->MaxSpeed,Dt);
     Recovery.update(Now,ProducedInputSequence,ConsumedInputSequence,bNativeJump);
-    if (Recovery.phase!=PreviousPhase) PhaseStartTime=Now;
+    if (Recovery.phase!=PreviousPhase)
+    {
+        if (Recovery.phase==TxRecovery::Phase::Waiting)
+        { AmrEpisodeAck=ConsumedInputSequence; bAmrLongWait=false; }
+        if (Recovery.phase==TxRecovery::Phase::Recovering) bAmrLongWait=Now-PhaseStartTime>=.30;
+        PhaseStartTime=Now;
+    }
+    const bool bProgressive=IsAmrEnabled() && AmrResult.Generation==AmrGeneration && AmrResult.Status==ETxAmrStatus::Queued;
+    if (Recovery.phase==TxRecovery::Phase::Normal && bProgressive && bPresentationInitialized)
+    { Recovery.phase=TxRecovery::Phase::Recovering; PhaseStartTime=Now; }
     if (Recovery.phase==TxRecovery::Phase::Normal)
     {
         bSafetyFallback=false;
         FollowNativePresentation(Native,Velocity);
         return;
     }
-    const bool bWaiting=Recovery.phase==TxRecovery::Phase::Waiting;
+    // Give the authority a short opportunity to commit before chasing the old Native.
+    // Safety checks still run; the delay never exceeds 250ms and is not a fault flag.
+    const bool bAmrSettled=AmrResult.Generation==AmrGeneration && TxRecovery::IsNewer(AmrResult.GapEnd,AmrEpisodeAck) && !IsAmrBusy();
+    const bool bWaiting=Recovery.phase==TxRecovery::Phase::Waiting ||
+        (IsAmrEnabled() && bAmrLongWait && !bAmrSettled && Now-PhaseStartTime<.25);
     // Once a guard fails, do not repeatedly detach and snap within the same outage.
-    if (bSafetyFallback || !bPresentationInitialized || Dt<=0.f || Dt>.1f || bJumpHeld || FMath::Abs(Velocity.Z)>50. || Now-PhaseStartTime>(bWaiting?2.0:3.0))
+    if (bSafetyFallback || !bPresentationInitialized || Dt<=0.f || Dt>.1f || bJumpHeld || FMath::Abs(Velocity.Z)>50. || Now-PhaseStartTime>(bWaiting?2.0:(IsAmrEnabled()?12.0:3.0)))
     {
         bSafetyFallback=true;
         FollowNativePresentation(Native,Velocity);
@@ -397,11 +418,28 @@ void ALocalRubberbandMoverPawn::UpdateRecoveryPresentation(float Dt)
         return;
     }
     const FVector Intent=GetMoveIntent();
-    const auto V=TxRecovery::AdvanceVelocity({DisplayVelocity.X,DisplayVelocity.Y},{Intent.X,Intent.Y},
+    auto V=TxRecovery::AdvanceVelocity({DisplayVelocity.X,DisplayVelocity.Y},{Intent.X,Intent.Y},
         FMath::Max(0.,static_cast<double>(Settings->MaxSpeed)),FMath::Max(0.,static_cast<double>(Settings->Acceleration)),FMath::Max(0.,static_cast<double>(Settings->Deceleration)),Dt);
+    if (!bWaiting && IsAmrEnabled())
+    {
+        const FVector RootNative=Native-DisplayPosition;
+        // Native has already incorporated server authority and replayed pending
+        // inputs. Only the residual is applied; raw server travel is never added twice.
+        FVector Residual=RootNative;
+        if (bProgressive)
+        {
+            // Compare the next throttled live step against the moving native
+            // anchor. Do not chase an obsolete historical teleport target.
+            Residual-=Intent*Settings->MaxSpeed*TxAmr::LiveFraction*Dt;
+        }
+        const FVector PaceV=bProgressive?AmrResult.ServerObservedVelocity:Velocity;
+        V=TxAmr::ClientVelocity({DisplayVelocity.X,DisplayVelocity.Y},{Intent.X,Intent.Y},
+            {Residual.X,Residual.Y},{PaceV.X,PaceV.Y},Settings->MaxSpeed,Settings->Acceleration,Settings->Deceleration,Dt,bProgressive);
+        AmrClientPlanVelocity=FVector(V.x,V.y,0.);
+    }
     DisplayVelocity=FVector(V.x,V.y,0.);
     TxRecovery::XY Next{DisplayPosition.X+V.x*Dt,DisplayPosition.Y+V.y*Dt};
-    if (!bWaiting) Next=TxRecovery::RecoveryStep({DisplayPosition.X,DisplayPosition.Y},V,
+    if (!bWaiting && !IsAmrEnabled()) Next=TxRecovery::RecoveryStep({DisplayPosition.X,DisplayPosition.Y},V,
         {Native.X,Native.Y},Settings->MaxSpeed,Dt);
     const FVector Candidate(Next.x,Next.y,Native.Z);
     const FVector NativeBase=Capsule->GetComponentTransform().TransformPosition(VisualBaseLocation);
@@ -415,7 +453,11 @@ void ALocalRubberbandMoverPawn::UpdateRecoveryPresentation(float Dt)
     const float NativeYaw=(NativeVisualAnchor->GetComponentQuat()*VisualBaseRotation.Inverse()).Rotator().Yaw;
     const float DesiredYaw=bWaiting?(Intent.IsNearlyZero()?DisplayYaw:static_cast<float>(Intent.Rotation().Yaw)):NativeYaw;
     DisplayYaw=FMath::FixedTurn(DisplayYaw,DesiredYaw,FMath::Max(0.f,static_cast<float>(Settings->TurningRate))*Dt);
-    if (!bWaiting && FVector::Dist2D(Candidate,Native)<=1.
+    if (!bWaiting && IsAmrEnabled() && !bProgressive && FVector::Dist2D(Candidate,Native)<=2. && FVector::Dist2D(DisplayPosition,Native)<=Settings->MaxSpeed*1.15*Dt+2.)
+    {
+        Recovery.finishRecovery(); FollowNativePresentation(Native,Velocity); return;
+    }
+    if (!bWaiting && !IsAmrEnabled() && FVector::Dist2D(Candidate,Native)<=1.
         && FVector::Dist2D(DisplayPosition,Native)<=(Settings->MaxSpeed+400.)*Dt
         && FMath::Abs(FMath::FindDeltaAngleDegrees(DisplayYaw,NativeYaw))<=2.)
     {
