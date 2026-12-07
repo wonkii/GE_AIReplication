@@ -1,7 +1,7 @@
 # 문서 안내
 
-- **로컬 러버밴딩 수동 관찰:** [4단계 — 직접 조작 레벨](LocalRubberband/04_ManualLab.md)
-- **로컬 러버밴딩 후속 연구:** [5단계 — Mover Plugin 참고 완화 계획](LocalRubberband/05_MoverMitigationPlan.md)
+- **현행 로컬 러버밴딩:** [단일 TX Loss 완화 — 사양](LocalRubberband/05_TX_Recovery.md) · [실행 및 실험](LocalRubberband/02_Experiment_Guide.md) · [실측 결과](LocalRubberband/03_Experiment_Results.md) · [후속 계획](LocalRubberband/04_Research_Roadmap.md)
+- **개발 이력:** [누적 개발 기록](LocalRubberband/01_Development_History.md) · [선행 연구](LocalRubberband/00_Pre_RAVS_Research.md) · [통합 정리 기록](LocalRubberband/06_Cleanup_Audit.md) · [옛 RAVS 가이드(보관)](Legacy/Ravs/README.md)
 
 - **현재 첫 구현:** [Player 공격 → Enemy 긴 Root Motion 피격 → 벽 충돌 기준선](RootMotion_피격_벽충돌_기준선/README.md)
 - **관절 분석 도구:** [관절 추출·PELT 개발 단계와 디버그 테스트](RootMotion_피격_벽충돌_기준선/08_관절추출_PELT_개발계획과테스트.md)

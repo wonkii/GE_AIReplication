@@ -1,5 +1,8 @@
 # RAVS 실행 및 실험 가이드
 
+> 현재 기준(2026-12-07): [단일 TX Loss 완화](05_TX_Recovery.md). 아래 기존 기준일/버전과 명령은 당시 이력이며, 01~04의 마지막 추가 절 및 05가 현행이다.
+
+
 기준일: 2026-12-06 · 기준 구현: v2.4.2 · 다음 개발: v3.0 (계획)
 
 **관리 규칙 (누적형)**: 기존 버전 내용은 삭제하거나 최신 내용으로 덮어쓰지 않는다. 새 버전이 나오면 파일 끝에 `## vX.Y.Z — 제목`을 추가하고, 그 아래 `### 변경 사항 / 검증 / 결정` 등 필요한 항목을 작성한다. 오기 수정은 해당 버전 아래 정정 근거를 남기거나 최신 버전의 정정 항목에 기록한다. 구현, 실측, 오프라인, 제안 및 미검증을 명시한다. 원본 문서에 적힌 과거 시점의 미검증/예상/권장 문구는 당시 상태를 나타내며 최신 상태와 혼동하지 않는다. 원본의 프로젝트 상대 경로는 프로젝트 루트 기준이며, 이 통합 파일의 위치에서 링크가 직접 연결되지 않을 수 있다.
@@ -421,3 +424,125 @@ UE 빌드와 PIE 실측은 아직 수행되지 않았다. 카메라 거리/FOV, 
 - [ ] `Ravs.RunFinalConfirm` 90회 또는 기존 소규모 프로필 회귀 테스트. 정량 실험 카메라/손실 조건/CSV 스키마가 이전과 같은지 확인.
 
 현재 UE 빌드/PIE 테스트는 수행되지 않았다. 이 지침의 검증 항목은 실제 에디터에서 확인해야 한다.
+
+## TX Foundation — 데모 및 자동 실험 (2026-12-06)
+
+이 절은 앞선 Simplified Demo의 손실 방향 설정을 대체한다. 이전 절은 개발 이력으로 보존한다.
+
+### 데모
+
+`Ravs.PlayDemo` 실행. WASD 이동, Q/E 알고리즘 전환(R0/R13/R14), C 카메라 전환. 손실 발생 여부/시간은 이전과 동일하게 무작위화하되 방향은 TX 고정. 선택된 burst 동안 클라이언트 outgoing loss 100%, incoming 0%, 서버 loss 0/0을 기대한다. 3~7초 대기, 이동·복구 상태에서 70% 손실/30% skip, 지속 시간 100/250/500/1000/1200/1500ms. 서버 또는 클라이언트의 예기치 않은 손실 설정 발견 시 자동 주입 중단 및 HUD/Output Log 안내. 이는 다른 네트워크 에뮬레이션을 동시에 조작하는 용도가 아니다. `ravs.Demo.TrailSeconds 3`, `ravs.Demo.Seed -1` 설정 방식 유지. Seed는 새 버전 내 선택 재현용이며 구버전과 동일 순서를 보장하지 않는다.
+
+### 고정 자동 실험
+
+PIE를 종료하고 Output Log에서 `Ravs.RunTxFoundation` 실행. 기존 비교 맵과 고정 60Hz NP/120FPS 상한/Visual camera 설정을 재사용한다. 기존 90회 `Ravs.RunFinalConfirm`과 별도 명령이다. 실험 중 키 입력 또는 외부 NetDriver 변경은 금지. 필요하면 O 키 또는 PIE 종료로 중단하며 불완전 결과는 status.txt를 확인한다.
+
+| 이동 패턴 | 초기 입력 | 2.65초 이후 |
+| --- | --- | --- |
+| STRAIGHT | 전진 | 전진 유지 (sham intent event) |
+| TURN90 | 전진 | +90도 |
+| REVERSE | 전진 | 180도 |
+| STOP | 전진 | zero intent |
+| START | 정지 | 전진 시작 |
+| ZIGZAG | 전진 | +90도(2.65s), -90도(2.80s), 180도(2.95s) |
+
+모든 각도는 시작 yaw 기준 절대 방향. 각 패턴에서 N0(손실 없음), TX0500(500ms), TX1200(1200ms)를 각각 비교. TX는 client outgoing 100% loss, incoming 0%. 정상 대조군은 동일한 입력 시점에 sham 이벤트만 기록. 2.5초 손실 시작(실제 적용 시각부터 지속 시간 계산), 5.5초 입력 해제, 7.5초 trial 종료. 각 시점 허용 지연 35ms(초과 시 중단; frame/wall-clock 기반으로 실제 이벤트 시간은 로그 확인). START는 1.5초에 초기 정지, 4.5초에 전진 여부를 검사; 나머지는 1.5초에 초기 전진 검사. 방향별 후기 경로 충돌은 별도 실측 검토 필요. 6×3×3×3=162회; 54개 조합에 각 3회. 반복과 조건별 모드 순서를 회전한다. 모든 조건은 매회 새 Pawn을 사용한다.
+
+### 출력 경로
+
+`Saved/Experiments/LocalRubberbandRavsTX/<GUID>/`
+
+- `status.txt`, `settings.txt`: 실행 상태 및 조건 기록. complete만 완주로 판단.
+- `trial_metrics.csv`, `matrix_summary.csv`: 기존 방식의 2.4~5.5s 최대 카메라 프레임 간 XY 이동량, 평균 dt, rollback 횟수 및 조건별 중앙값과 R0 대비 감소율. 0 기준값이면 감소율 NA. 카메라 이동량에는 의도된 정상 이동도 포함되므로 N0 및 입력 로그와 함께 해석한다.
+- `RAVS/auto_events.csv`: trial 시작/종료, burst_start/end, sham_start, tx_initial_intent, tx_intent_change, release, 설정 및 중단 원인. `tx_initial_intent`의 repeat 값은 1~3.
+- `RAVS/samples.csv`, `RAVS/mover_rollbacks.csv`: 기존 스키마 유지. `script_intent_*`는 실제 스크립트의 최신 지정 방향, `sim_intent_*`는 읽어온 Mover 상태. 기존 `auto_input`은 W/S 키 방식 용도이므로 TX 프로필의 의도 판정에는 사용하지 않는다. 서버/Root/Native/Display/Camera 위치 및 복구 값으로 추가 지표를 분석 가능.
+- `RAVS/tx_input_ticks.csv`: time_s,trial,condition,trial_time_s,role,server_frame,base_ms,step_ms,resim,burst_active,input_x,input_y,input_z. Mover OnPreSimulationTick에서 전달받은 Cmd의 실제 MoveInput. 클라이언트와 서버의 동일 server_frame 및 resim 상태를 고려하여 비교; wall-clock 동시 샘플의 위치 차이는 동시간 시각화 격차이지 동일 simulation frame의 오차와 동일하지 않다. NA는 입력 데이터 없음, resim=1은 재시뮬레이션, burst_active는 관찰 시점에 주입 중인지 여부이지 특정 패킷의 손실 판정이 아니다.
+
+### 검증 순서
+
+1. Development Editor 빌드. `Ravs.PlayDemo`에서 TX 외의 손실이 발생하지 않는지 manual_controls.csv/Output Log로 확인. Ghost·Trail·카메라와 Q/E 유지 확인.
+2. 자동 명령 실행. 초기 STRAIGHT/N0 등 이동 경로와 맵 경계, START/STOP/방향 전환 의도를 검토. 중단 시 status 및 auto_events 원인을 확인하고 해결 후 새 GUID로 재실행.
+3. complete인 경우 162개의 trial_complete, 54개 요약 행, 조합별 n=3, 정상 54회, TX burst 108회, RX/BOTH 없음, pre-sim 양측 입력 데이터 및 raw sample 유효성 확인. 정상 대조군과 비교하여 rollback/최대 카메라 이동량 외에 최대 Root-Server 격차, Display-Root 격차, 복구 지연, 충돌 여부를 분석한다. 무조건 rollback이 발생한다고 가정하지 않는다.
+4. 기존 `Ravs.RunFinalConfirm` 회귀 검증은 별도 수행. 이번 패치는 기존 실측 파일을 변경하지 않는다.
+
+독립 테스트(프로젝트 루트, C++17 컴파일러): `g++ -std=c++17 Scripts/Analysis/test_ravs_tx_plan.cpp -o tx_plan_test && ./tx_plan_test`. 이 테스트는 계획의 조합과 반복, 입력 시간 및 패턴을 검증하며 UE 런타임 테스트가 아니다.
+
+## Intent Probe v0.1: 실제 조작감 검증
+
+### PIE
+
+1. 기존 PIE를 종료하고 패치를 덮어쓴 후 Development Editor 빌드.
+2. Output Log에서 `Ravs.PlayIntentProbe` 실행. R0부터 시작. 장애물이 없는 넓은 구간에서 W를 누른 채 이동 속도를 충분히 올린다.
+3. W를 유지하고 T를 한 번 누른다(입력 방향 속도 300cm/s 이상 필요). 0.5초 동안 표시만 100cm 앞서도록 만든 후 0.8초 시점에 인위적 보정을 적용하며 총 1.8초 동안 기록한다. 방향 유지 권장. Q/E는 에피소드가 끝난 뒤 R0/R14/R15 순환. 각 모드를 2~3회 직접 비교하되 정상 이동 구간으로 돌아와 반복한다.
+4. R0는 실제 Mover가 가상의 rollback을 처리한 결과가 아닌, 인위적으로 생성한 visual lead를 추가 보정 없이 제거하는 대조군이다. R14도 카메라 보정이 비활성화된 캐릭터 코어 비교이다. 네트워크 검증으로 해석하지 않는다.
+5. `Saved/Experiments/RavsIntentProbe/<GUID>.csv`에 프레임별 실제 Root/Native, 가상 Native, Display, 입력/속도, offset/limit/deadline/blocked/real rollback 기록. 실제 Rollback, 50ms 초과 Tick, 충돌 안전 차단, 중도 종료 시 `.csv.partial` 파일은 제외하고 Output Log를 확인한다. 실제 네트워크 장애 주입은 하지 않으며 TX/RX 손실 설정이 0이 아니면 실행을 제한한다. UE 컴파일/PIE 검증은 아직 필요.
+
+### 독립 계산 실험 (병렬 가능)
+
+프로젝트 루트에서 C++17 컴파일러 사용. MSVC Developer Command Prompt 예:
+
+```bat
+cl /std:c++17 /EHsc /O2 Tools\\Ravs\\intent_probe.cpp /Fe:intent_probe.exe
+python Tools/Ravs/run_intent_probe.py --exe intent_probe.exe --workers 4 --out Saved/Experiments/RavsIntentProbe/synthetic.csv
+```
+
+GCC/Clang 예:
+
+```sh
+g++ -std=c++17 -O2 Tools/Ravs/intent_probe.cpp -o intent_probe
+python Tools/Ravs/run_intent_probe.py --exe ./intent_probe --workers 4 --out Saved/Experiments/RavsIntentProbe/synthetic.csv
+```
+
+조건: R0/R14/R15, 50/100/180/300cm, 0/300/500cm/s, 60/120FPS. 결과는 역방향 거리, 최대 프레임 이동, 보정 후 최대 offset, 첫 0.5cm 이내 시점, 최저 전진 속도, hard deadline 여부. 정지 속도 0 조건에서 역방향은 고정 +X 기준이며 입력 위반으로 해석하지 않는다. 300cm는 안전 cap을 넘는 수치 모델의 한계 사례로 실제 PIE probe에서는 사용하지 않는다. 병렬 worker는 독립 실행 파일만 실행하며 결과는 단일 프로세스에서 결정적 순서로 저장. 병렬 PIE 실험이 아니다.
+
+
+## Intent Probe v0.1.2 — 시각화
+
+- v0.1의 Ghost/Trail 숨김 설정을 대체한다. `Ravs.PlayIntentProbe`에서 자홍 Server, 빨강 Root, 파랑 Native, 초록 Display 링과 최근 3초 Trail을 항상 표시한다. `ravs.Demo.TrailSeconds 3` (0.25~10초)로 유지 시간을 변경할 수 있다. Q/E 전환 시 기존 history를 초기화하되 T 보정 자체에서는 유지한다.
+- Probe는 시각적 인위 보정만 발생시키므로 서버와 Root는 인위적으로 이동하지 않는다. 파랑은 실제 Native이며 가상 Native가 아니다. 초록 Display에서 인위적 선행 표시와 복구가 나타난다. 별도의 CSV recorder는 변경하지 않는다. 기존 실제 TX 데모와 자동 실험도 변경하지 않는다.
+
+
+## Live TX Demo 통합 (Intent Probe v0.1.3)
+
+최신 데모는 Ravs.PlayDemo (기존 Ravs.PlayIntentProbe도 동일한 데모 실행). WASD 이동, Q/E R0/R14/R15, C 카메라. 자동 TX 손실 기존 설정 유지. 자홍 서버, 빨강 Root, 파랑 Native, 초록 Display. Trail 최근 3초 기본. T 인위적 보정 없음. R15 실제 네트워크 성능 미검증. 자동 실험은 기존 명령과 조건 그대로.
+
+
+## 2026-12-07 — 단일 TX 복구 구조로 정리 (TX-RECOVERY-CLEANUP-20261207)
+
+이전 R0~R15 및 자동 비교 실험은 연구 이력으로만 남긴다. 현재 실행 방법 및 한계는 `05_TX_Recovery.md`를 기준으로 한다. 기존 명령과 실험용 코드는 삭제되었다. 기존 Content와 과거 결과(Saved)는 유지한다.
+
+- `Ravs.PlayDemo` 단일 데모: WASD, C, 자동 TX Loss, 4색 Ghost/Trail.
+- Mover/Network Prediction의 네이티브 60Hz 예측과 서버 시뮬레이션 유지. 데모 내 Time Dilation 비활성화, 최근 12개 입력 중복 전송, 복구 입력 버퍼 임계 2. PIE 종료 시 설정 복원.
+- 소비된 입력의 sequence를 서버가 소유 클라이언트에 복제한다. ACK 정체 150ms는 입력 소비 정체 추정이며 패킷 손실 확정 신호가 아니다. ACK 진행 재개 이후 350ms 이내 실제 rollback으로 생긴 잔여 XY 오차에만 제한된 시각적 오프셋을 적용한다.
+- 서버 권위 위치를 클라이언트 좌표로 대체하거나 과거 게임 판정을 뒤집지 않는다. 장시간 손실 전체 입력의 재전송·과거 시점 복구는 구현하지 않는다. 기본 엔진 보정은 손실 중에도 발생할 수 있다.
+- 입력 상태머신 독립 C++17 테스트 통과. UE 5.8 컴파일/PIE, 패킷 전송 비용, 조작감 개선 여부는 미검증.
+
+
+---
+
+## 2026-12-07 — 현행 실행 절차 (통합본)
+
+1. ZIP을 새 폴더에 풀고 UE 5.8 Development Editor를 전체 빌드한다. 엔진/플러그인 설치 필요. 기존 프로젝트 Saved에는 덮어쓰지 않는다.
+2. 수동 데모: 에디터 Output Log `Ravs.PlayDemo`. WASD 이동, C로 3단계 거리 변경. `ravs.Demo.TrailSeconds 3` (0.25~10), `ravs.Demo.Seed 12345`(기본 -1, 난수). 에디터 Stop으로 종료.
+3. 자동 순차: 에디터 Output Log `Ravs.RunTxTests`, 중단 `Ravs.StopTxTests`. 모든 에디터를 닫고 프로젝트 루트 PowerShell에서 병렬 실행:
+
+```powershell
+& "C:\Program Files\Epic Games\Engines\UE_5.8\Engine\Binaries\ThirdParty\Python3\Win64\python.exe" .\Scripts\Testing\run_tx_parallel.py --workers 2
+```
+
+Python이 PATH에 있으면 `python .\Scripts\Testing\run_tx_parallel.py --workers 2`도 가능. 설치 경로가 다르면 Python 경로와 `--editor`를 지정. Worker 1~4, 기본 포트 17800부터 10씩 증가, `--base-port`, `--workspace`, `--keep-workers` 옵션. 기본 Worker 2개, 동일 패턴/반복의 3조건은 같은 Worker. 자동 실행기는 빌드된 프로젝트의 독립 복사본을 사용하고 Saved/Intermediate/DDC는 복제하지 않는다. Ctrl+C 중단 가능, 실패 시 복사본 보존. 평가 완료는 통과와 다르다.
+
+### 54회 계획 및 결과
+STRAIGHT/START/STOP/TURN90/REVERSE/WALL × Normal/TX250ms/TX1200ms × 3반복. 준비 1초, t=1 손실 시작, t=1.10 입력 전환, t=3 해제, t=6.5 종료. 새 PIE마다 시작. 벽 fixture는 서버/클라이언트 양쪽 동일 위치. 직접 키를 누르지 않는다. 순차 `Saved/TxTests/<GUID>/`, 병렬 `Saved/TxParallel/<실행ID>/`에 meta/samples/client_inputs/server_inputs CSV, Worker log, manifest, summary 저장. 폴더 전체 보존. 분석 재실행:
+
+```powershell
+python Scripts/Analysis/analyze_tx_tests.py "Saved/TxTests/<GUID>" --out tx_test_summary.csv
+```
+
+병렬의 경우 `worker_00/<GUID>`와 `worker_01/<GUID>`를 둘 다 인수로 전달. 중복 case 거부. 시작/계측 실패 시 Worker 중단. `validation_complete`는 평가 완료이며 통과 여부는 verdict 참조.
+
+### 판정 기준(변경 없음)
+- 최대 샘플 간격 50ms 이하, 중앙 FPS 55 이상, 입력 매칭 및 데이터 검증 필수.
+- 손실 전체 구간의 60Hz 보간 경로 길이 오차 ≤max(5cm, 정상 경로의 5%), 최대 속력 오차 ≤max(25cm/s, 정상 최대 속력의 5%), 최대 상대 경로 오차 ≤max(5cm, 정상 경로의 5%). 복구 구간 최대 표시 속력 ≤MaxSpeed+625cm/s(코드의 보정 상한과 별개인 기존 판정). 최종 Display-Native/Display-Root/Root-Server 각각 1cm 이내, ACK 진행 및 복구 종료 관측. 벽 테스트 접촉 관측과 샘플 관통 ≤2cm. 서버 번호 역행/프레임 중복/입력 내용 불일치 0. 방향 반응 시간은 별도 보고.
+- `BASELINE_OK`는 정상 대조군, `PASS_TARGETS`는 손실 목표 통과. `CHECK` 및 `INVALID_*`, `NO_BASELINE`, `INCOMPLETE`는 통과 아님. 정상 backlog·거리와 독립 이동 진단은 추가 지표이며 통과 기준에는 포함되지 않는다. 입력 관측은 경로 승인과 다르다.
+- 카메라 핫픽스 후에는 정상 직선·방향 전환·손실/복구·C키·벽 근처의 시각 검증을 수행한다. 기존 실측 CSV는 카메라 자체를 기록하지 않는다.

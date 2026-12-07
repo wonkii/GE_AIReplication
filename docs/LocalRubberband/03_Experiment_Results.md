@@ -1,5 +1,8 @@
 # RAVS 실험 결과 및 검증 이력
 
+> 현재 기준(2026-12-07): [단일 TX Loss 완화](05_TX_Recovery.md). 아래 기존 기준일/버전과 명령은 당시 이력이며, 01~04의 마지막 추가 절 및 05가 현행이다.
+
+
 기준일: 2026-12-06 · 기준 구현: v2.4.2 · 다음 개발: v3.0 (계획)
 
 **관리 규칙 (누적형)**: 기존 버전 내용은 삭제하거나 최신 내용으로 덮어쓰지 않는다. 새 버전이 나오면 파일 끝에 `## vX.Y.Z — 제목`을 추가하고, 그 아래 `### 변경 사항 / 검증 / 결정` 등 필요한 항목을 작성한다. 오기 수정은 해당 버전 아래 정정 근거를 남기거나 최신 버전의 정정 항목에 기록한다. 구현, 실측, 오프라인, 제안 및 미검증을 명시한다. 원본 문서에 적힌 과거 시점의 미검증/예상/권장 문구는 당시 상태를 나타내며 최신 상태와 혼동하지 않는다. 원본의 프로젝트 상대 경로는 프로젝트 루트 기준이며, 이 통합 파일의 위치에서 링크가 직접 연결되지 않을 수 있다.
@@ -439,3 +442,42 @@ Engine trial_metrics.csv peak values are authoritative for peak_cm; independent 
 Coordinates: horizontal camera x/y. Derivatives within each trial: velocity = successive displacement / recorded wall-clock time difference; acceleration = successive velocity difference / mean adjacent intervals; jerk = successive acceleration difference / (dt0+2*dt1+dt2)/4. P99 uses norm and end sample time in [2.4,5.5] seconds; no resampling, smoothing or outlier exclusion. Earlier analyses may use different numerical derivative conventions.
 Offset mean is trapezoidal time-weighted norm over entire trial; active time sums intervals with end sample camera offset >0.25 cm. Camera and character max/final offsets are whole-trial norms. Safety counters sum per-sample flags, not necessarily distinct incidents. Reported rollbacks from trial_metrics.csv. Reduction % = 100*(1-candidate/reference); blank for zero reference. Median is across three trial-level metrics. No inferential statistical claims.
 All 90 trials included. Trial 58 normal R14 peak 12.616116 cm; immediately preceding interval 27.975 ms, no rollback/character/camera correction. 10 trials contain a sample interval >16.7ms; association is not proof of cause. Camera internal DeltaTime not logged, so wall-clock speed is not an exact verification of internal budget. No obstacle/Enemy/aiming or subjective validation.
+
+
+---
+
+## 2026-12-07 — TX 자동 병렬 실측 결과
+
+원본 결과 아카이브는 프로젝트의 `Validation/Runs/`에 보존. 다음은 원본 `tx_test_summary.csv` 기준이며, 실패한 초기 실행은 이동 성능 비교에서 제외한다.
+
+| 실행 ID | 측정 | 정상 대조군 통과 | 손실 통과 | CHECK/INCOMPLETE |
+|---|---:|---:|---:|---:|
+| 20261207_021103_04cd3e74 | 0/54 | 0 | 0 | 54 INCOMPLETE |
+| 20261207_104328_abe97edf | 0/54 | 0 | 0 | 54 INCOMPLETE |
+| 20261207_130935_d5507368 (Display Isolation) | 54/54 | 18 | 4 | 32 CHECK |
+| 20261207_133352_48ba9919 (Stabilization) | 54/54 | 18 | 25 | 11 CHECK |
+
+초기 두 실행은 `ServerPort property unavailable`로 실제 PIE 시작 실패. 후속 포트 수정 후 54회 측정 성공. 초기 임시 삭제 WinError 5는 별도 실행기 수정 대상이었다.
+
+| 패턴 | 이전 TX250 | 이전 TX1200 | 현재 TX250 | 현재 TX1200 |
+|---|---:|---:|---:|---:|
+| STRAIGHT | 0/3 | 0/3 | 3/3 | 1/3 |
+| START | 3/3 | 1/3 | 3/3 | 2/3 |
+| STOP | 0/3 | 0/3 | 3/3 | 2/3 |
+| TURN90 | 0/3 | 0/3 | 3/3 | 0/3 |
+| REVERSE | 0/3 | 0/3 | 3/3 | 0/3 |
+| WALL | 0/3 | 0/3 | 3/3 | 2/3 |
+
+| 지표 | 이전 | 현재 |
+|---|---:|---:|
+| 250ms 손실 입력 복구 이후 관측 | 224/277 (80.87%) | 274/274 (100.00%) |
+| 1200ms 손실 입력 복구 이후 관측 | 222/1302 (17.05%) | 329/1304 (25.23%) |
+| 최대 Display-Native 거리(cm) | 819.031 | 775.238 |
+| 최대 복구 시간(s) | 2.042 | 2.107 |
+| 최종 Display-Root 최대 오차(cm) | 0.000 | 0.000 |
+| 최대 샘플 벽 관통(cm) | 0.000 | 0.000 |
+| 회차별 중앙 FPS 평균 | 118.772 | 119.373 |
+
+손실 조건 통과율 11.1%→69.4%, 250ms 18/18, 1200ms 7/18. 장기 방향 전환은 0/3씩. 정상 직선 대표 회차의 ACK backlog 중앙값 13→19, Root-Server 거리 중앙값 96→144cm(이전 원시 로그와 현재 진단 열 비교). 입력 이력 확대의 비용을 재검토해야 한다. 샘플 벽 관통 0은 프레임 사이 관통이 없음을 입증하지 않으며 독립 경로 서버 승인도 아니다.
+
+오프라인 감지 replay(`Validation/previous_trace_detection_replay.csv`)는 이전 로그 기반으로 실제 새 네트워크 동작을 검증하지 않는다. Camera Follow Hotfix 및 통합 정리 후에는 새 UE 실측을 하지 않았다. 카메라 시각 확인은 별도로 필요하다.

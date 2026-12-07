@@ -1,5 +1,8 @@
 # RAVS 개발 및 알고리즘 변경 이력
 
+> 현재 기준(2026-12-07): [단일 TX Loss 완화](05_TX_Recovery.md). 아래 기존 기준일/버전과 명령은 당시 이력이며, 01~04의 마지막 추가 절 및 05가 현행이다.
+
+
 기준일: 2026-12-06 · 기준 구현: v2.4.2 · 다음 개발: v3.0 (계획)
 
 **관리 규칙 (누적형)**: 기존 버전 내용은 삭제하거나 최신 내용으로 덮어쓰지 않는다. 새 버전이 나오면 파일 끝에 `## vX.Y.Z — 제목`을 추가하고, 그 아래 `### 변경 사항 / 검증 / 결정` 등 필요한 항목을 작성한다. 오기 수정은 해당 버전 아래 정정 근거를 남기거나 최신 버전의 정정 항목에 기록한다. 구현, 실측, 오프라인, 제안 및 미검증을 명시한다. 원본 문서에 적힌 과거 시점의 미검증/예상/권장 문구는 당시 상태를 나타내며 최신 상태와 혼동하지 않는다. 원본의 프로젝트 상대 경로는 프로젝트 루트 기준이며, 이 통합 파일의 위치에서 링크가 직접 연결되지 않을 수 있다.
@@ -269,3 +272,66 @@ R11의 낮은 임계값은 90° 조건의 수용 보정을 늘렸지만 최대 �
 - `ravs.Demo.Seed`로 선택 시퀀스 고정 가능. Output Log 및 `manual_controls.csv`에 seed/판단 번호/손실 선택/대기/Trail 시간 기록. 별도 난수 스트림으로 대기 길이와 손실 선택을 분리. 시드만으로 프레임 단위 실행을 재현하지는 못함.
 - 기존 연구용 키, R0~R14 알고리즘 구현, 90회 자동 종합 실험 및 samples.csv 스키마는 유지. 기존 시각화 패치 포함 누적 배포.
 - 검증 범위: 소스 차이와 설정/분기 및 ZIP 검사. UE 5.8 컴파일/PIE 검증은 미수행. 위 확률과 시간 범위는 최초 데모용 설정이며 실측 최적값 아님.
+
+## TX Foundation — 송신 입력 손실 중심 연구 전환 (2026-12-06)
+
+- 연구 범위: 로컬 플레이어의 이동 입력 손실(TX)로 발생하는 위치 보정의 시각적 완화. 실제 TX 발생 빈도가 RX보다 높다는 가정은 하지 않는다. RX/BOTH는 향후 일반화 실험 대상으로 유지한다.
+- `Ravs.PlayDemo`의 자동 손실 방향을 TX로 고정. 판단 간격 3~7초, 손실 선택 70%, 기존 6개 지속 시간, 움직임/복구 조건, R0/R13/R14, Camera/Ghost/Trail 및 키는 유지. 예상치 못한 클라이언트/서버 손실 설정 또는 서버 부재를 확인하면 자동 주입을 중단한다. 이전 Seed와 동일 숫자를 지정하더라도 방향 RNG 호출 제거로 이전 버전의 손실 선택 순서와 일치하지 않는다.
+- `Ravs.RunTxFoundation`: 독립 프로필 14 (알고리즘 R14와 무관), 6개 이동 패턴 × 3개 통신 조건 × 3개 알고리즘 × 3회 반복 = 162회. 정상 통신 54회, TX 100% burst 108회. 기존 실험 명령·알고리즘·결과/CSV 스키마를 유지한다.
+- 이동 의도는 기존 Mover 클라이언트 입력 생산 경로에만 주입. 서버 입력이나 권위 위치를 직접 변경하지 않는다. 매회 새 Pawn 사용, 실제 NetDriver 설정 검증 및 복원, 스케줄 오류/입력 텔레메트리 누락/CSV 오류에서 중단.
+- `RavsTxPlan.h` 독립 계획 및 `Scripts/Analysis/test_ravs_tx_plan.cpp` 추가. 신규 `tx_input_ticks.csv`에 pre-simulation callback 입력과 frame/resim을 기록하여 서버 이전 입력 유지와 로컬 입력을 비교할 수 있게 함. 기존 `samples.csv`, `trial_metrics.csv`, `matrix_summary.csv`는 스키마 유지.
+- 정적 검토 및 독립 C++17 계획 테스트 통과. UE 5.8 빌드/PIE/맵의 이동 거리 및 충돌/실제 결과 미검증. 정량 실험의 카메라는 기존 원본 시점 그대로 유지. 부분 손실, 지터, 지연, RX/BOTH 확장은 이번 구현 범위에서 제외.
+
+## Intent Probe v0.1 — 로컬 이동 의도 중심 (2026-12-06)
+
+- 이전 TX Foundation 119/162회 결과는 잠정 결과로 보존. 정량 실험 규모 확대보다 실제 조작감 검증을 우선한다.
+- `Ravs.PlayIntentProbe` 신규 독립 데모: 기존 Mover Pawn의 표시 앵커만 조작해 0.5초 동안 100cm 선행 표시를 만들고 0.8초 시점에 제거하는 인위적 보정. 실제 패킷 손실이나 Rollback, 서버 위치 이동이 아니다. 기존 Native 위치 위에서 R0(추가 보정 없음), R14(기존 캐릭터 코어만), R15(실험 후보)를 비교한다. 카메라를 Root에 연결하고 추가 RAVS 카메라 보정, Ghost/Trail/HUD 계측을 끈다. 기존 `Ravs.PlayDemo`, `Ravs.RunTxFoundation`, 최종 90회 명령은 유지.
+- R15: 기존 rollback-gated residual 검출 및 오프셋 제한을 유지하되, 현재 입력 방향과 표시 위치 변화량을 기반으로 복구량을 제한한다. 예상 전진량의 40%를 보존하려는 제약을 사용하며, 최대 추가 offset 180cm, episode 0.65s 및 기존 gap/충돌 안전 제한을 우선한다. 정지, 큰 오차, 안전 강제 보정 시 역방향 움직임을 보장하지 못한다. 실제 네트워크 적용 전의 후보이며 기존 실험 프로필에서는 선택되지 않는다.
+- `Tools/Ravs/intent_probe.cpp`, `run_intent_probe.py`: 3개 모드 × 4개 오차 × 3개 속도 × 2개 FPS = 72개 독립 계산 조건. 1/4 worker 출력 일치, 기존 V2.4 및 실험 계획 테스트 통과. 결과는 `Tools/Ravs/results_intent/`에 저장. UE 빌드/PIE 미검증. 병렬 UE 실험은 구현하지 않았다.
+
+
+## Intent Probe v0.1.1 — 컴파일 핫픽스 (2026-12-06)
+
+- UE 5.8 Development Editor 빌드 로그의 C2181 오류 수정: `FinishIntentProbe`의 CSV 저장 결과 분기에 중괄호를 추가하여 `UE_LOG` 매크로 확장과 `else`의 충돌을 방지한다.
+- R15 계산 및 런타임 보정 로직, 실험 조건, 결과 CSV는 변경하지 않는다. `UPlayerInput::InputKey` C4996은 기존 API 사용에 따른 경고로 별도 개선 대상이다.
+- 원본 패치와 파일 차이 및 ZIP 무결성 확인. UE 재빌드 및 PIE는 사용자 환경에서 확인 필요.
+
+
+## Intent Probe v0.1.2 — 시각화 복구
+
+- `Ravs.PlayIntentProbe`에서 기존 Server Ghost 및 4개 발밑 Trail을 다시 활성화. 기존 telemetry/CSV를 활성화하지 않고 post-actor tick에서 기존 DrawDemoPresentation을 재사용한다. R0/R14/R15, 보정량, 카메라, 입력, 네트워크 설정 및 독립 계산 결과는 변경하지 않는다. UE 빌드/PIE 검증은 필요하다.
+
+
+## Live TX Demo 통합 (Intent Probe v0.1.3)
+
+실제 TX Loss 데모로 통합. 인위적 Intent Probe 런타임 경로 제거. 기존 명령은 PlayDemo 별칭으로 유지. R0/R14/R15 선택, R15는 실제 Mover rollback 이벤트 사용, R14와 동일한 카메라 정책. 기존 자동 실험 계획 및 R13 보존. UE 빌드/실행 미검증.
+
+
+## 2026-12-07 — 단일 TX 복구 구조로 정리 (TX-RECOVERY-CLEANUP-20261207)
+
+이전 R0~R15 및 자동 비교 실험은 연구 이력으로만 남긴다. 현재 실행 방법 및 한계는 `05_TX_Recovery.md`를 기준으로 한다. 기존 명령과 실험용 코드는 삭제되었다. 기존 Content와 과거 결과(Saved)는 유지한다.
+
+- `Ravs.PlayDemo` 단일 데모: WASD, C, 자동 TX Loss, 4색 Ghost/Trail.
+- Mover/Network Prediction의 네이티브 60Hz 예측과 서버 시뮬레이션 유지. 데모 내 Time Dilation 비활성화, 최근 12개 입력 중복 전송, 복구 입력 버퍼 임계 2. PIE 종료 시 설정 복원.
+- 소비된 입력의 sequence를 서버가 소유 클라이언트에 복제한다. ACK 정체 150ms는 입력 소비 정체 추정이며 패킷 손실 확정 신호가 아니다. ACK 진행 재개 이후 350ms 이내 실제 rollback으로 생긴 잔여 XY 오차에만 제한된 시각적 오프셋을 적용한다.
+- 서버 권위 위치를 클라이언트 좌표로 대체하거나 과거 게임 판정을 뒤집지 않는다. 장시간 손실 전체 입력의 재전송·과거 시점 복구는 구현하지 않는다. 기본 엔진 보정은 손실 중에도 발생할 수 있다.
+- 입력 상태머신 독립 C++17 테스트 통과. UE 5.8 컴파일/PIE, 패킷 전송 비용, 조작감 개선 여부는 미검증.
+
+
+---
+
+## 2026-12-07 — TX Display Isolation
+- 손실 중 엔진 Root 보정과 표시 위치 분리. ACK 정체 시 입력 기반 평면 이동, 충돌/지면/이격 guard, 통신 복구 시 Native로 복귀.
+
+## 2026-12-07 — 자동 검증 및 병렬 실행
+- 6패턴×3조건×3반복, 새 PIE마다 초기화, 입력/위치/서버 소비 번호 CSV. 독립 프로젝트 복제 및 Worker별 27회 자동 실행(2 Worker). 결과 병합 및 임시 복사본 정리.
+- Launcher Hotfix: 기록/측정/평가 완료 분리, 실패 시 보존, 읽기 전용/삭제 실패 처리. PIE Port Hotfix: uint16 공식 API로 포트 설정, readback 및 endpoint 기록, 시작/계측 실패 시 Worker 중단.
+
+## 2026-12-07 — TX Recovery Stabilization
+- ACK 정체 150→40ms, 16ms 조기 gross-step guard 및 2회 ACK 복구 확인. NP 입력 이력 12→18, 복구 추가 보정 상한 600→500cm/s, 전체 표시 속력 상한 MaxSpeed+400cm/s. 안전 fallback 유지. 분석 진단 열 추가(기존 판정 유지).
+
+## 2026-12-07 — Camera Follow Hotfix
+- CameraFollowAnchor가 최종 Display를 추적하고 SpringArm은 Pawn 이후 PostPhysics 갱신. 기존 CalcCamera 추가 보정 제거, 거리·각도·회전·충돌 정책 유지. 이동/복구 불변.
+
+## 2026-12-07 — 프로젝트 통합 정리
+- 업로드된 AIReplication.zip에 위 패치를 시간순 통합. 기존 별도 RAVS 가이드는 Legacy/Ravs로 보관. 현행 사양은 05로 통일하고 과거 이력은 보존. 미사용 비반영 C++ `IsRecovering()` 및 호출되지 않는 카메라 preset 0 백업/복구 분기 제거(1~3 동작 유지). 캐시 삭제. Blueprint 호환 클래스와 다른 연구 모듈 유지. 세부 검증은 [정리 기록](06_Cleanup_Audit.md).

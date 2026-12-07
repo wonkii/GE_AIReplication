@@ -1,6 +1,8 @@
 #include "LocalRubberbandMoverPawn.h"
 #include "LocalRubberbandCharacter.h"
-#include "Mitigation/RollbackAdaptiveSmoothingComponent.h"
+#include "TxInputSequence.h"
+#include "Net/UnrealNetwork.h"
+#include "HAL/PlatformTime.h"
 #include "Components/SceneComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -8,9 +10,9 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Controller.h"
 #include "Camera/CameraComponent.h"
-#include "Camera/CameraTypes.h"
 #include "Engine/World.h"
-#include "EngineGlobals.h"
+#include "CollisionQueryParams.h"
+#include "CollisionShape.h"
 #include "DefaultMovementSet/CharacterMoverComponent.h"
 #include "DefaultMovementSet/Modes/WalkingMode.h"
 #include "DefaultMovementSet/Modes/FallingMode.h"
@@ -76,12 +78,18 @@ ALocalRubberbandMoverPawn::ALocalRubberbandMoverPawn()
     NativeVisualAnchor->SetupAttachment(Capsule);
     MitigationVisualAnchor=CreateDefaultSubobject<USceneComponent>(TEXT("MitigationVisualAnchor"));
     MitigationVisualAnchor->SetupAttachment(NativeVisualAnchor);
-    RavsComponent=CreateDefaultSubobject<URollbackAdaptiveSmoothingComponent>(TEXT("Ravs"));
     Mesh=CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("Mesh"));
     Mesh->SetupAttachment(MitigationVisualAnchor);
     Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    // Follow the final presentation, not the fixed-step collision root. Keep the
+    // camera's orientation independent of speculative mesh yaw and mesh scale.
+    CameraFollowAnchor=CreateDefaultSubobject<USceneComponent>(TEXT("CameraFollowAnchor"));
+    CameraFollowAnchor->SetupAttachment(MitigationVisualAnchor);
+    CameraFollowAnchor->SetAbsolute(false,true,true);
     CameraBoom=CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
-    CameraBoom->SetupAttachment(Capsule);
+    CameraBoom->SetupAttachment(CameraFollowAnchor);
+    CameraBoom->PrimaryComponentTick.TickGroup=TG_PostPhysics;
+    CameraBoom->PrimaryComponentTick.EndTickGroup=TG_PostPhysics;
     FollowCamera=CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
     FollowCamera->SetupAttachment(CameraBoom,USpringArmComponent::SocketName);
     Mover=CreateDefaultSubobject<UCharacterMoverComponent>(TEXT("Mover"));
@@ -115,6 +123,14 @@ void ALocalRubberbandMoverPawn::PostInitializeComponents()
     Mesh->SetSkeletalMesh(RM->GetSkeletalMeshAsset());
     NativeVisualAnchor->SetRelativeTransform(RM->GetRelativeTransform());
     Mesh->SetRelativeTransform(FTransform::Identity);
+    // NativeVisualAnchor includes the reference mesh's feet/rotation offset.
+    // Undo that base offset for the camera pivot, so the original boom transform
+    // still starts at the displayed capsule center instead of the mesh origin.
+    CameraFollowAnchor->SetRelativeLocation(NativeVisualAnchor->GetRelativeTransform().InverseTransformPosition(FVector::ZeroVector));
+    CameraFollowAnchor->SetWorldRotation(Capsule->GetComponentQuat());
+    CameraFollowAnchor->SetWorldScale3D(Capsule->GetComponentScale());
+    // The spring arm samples the final presentation after the pawn update.
+    CameraBoom->AddTickPrerequisiteActor(this);
     for (int32 I=0;I<RM->GetNumMaterials();++I) Mesh->SetMaterial(I,RM->GetMaterial(I));
     CameraBoom->SetRelativeTransform(RB->GetRelativeTransform());
     CameraBoom->TargetArmLength=RB->TargetArmLength;
@@ -140,7 +156,9 @@ void ALocalRubberbandMoverPawn::PostInitializeComponents()
             if (It->HasAnyPropertyFlags(CPF_Parm) && It->Struct==TBaseStructure<FTransform>::Get())
             { *It->ContainerPtrToValuePtr<FTransform>(Params.GetStructMemory())=NativeVisualAnchor->GetRelativeTransform(); Mover->ProcessEvent(Fn,Params.GetStructMemory()); break; }
     }
-    CameraBoom->AddTickPrerequisiteComponent(RavsComponent);
+    VisualBaseLocation=NativeVisualAnchor->GetRelativeLocation();
+    VisualBaseRotation=NativeVisualAnchor->GetRelativeRotation().Quaternion();
+    Mover->OnPreSimulationTick.AddUniqueDynamic(this,&ALocalRubberbandMoverPawn::ObserveServerInput);
     Settings=FindLegacySettings(Mover);
     if (!Settings || Settings->HasAnyFlags(RF_ClassDefaultObject|RF_ArchetypeObject) || !Settings->IsIn(Mover))
     { UE_LOG(LogTemp,Error,TEXT("[LRB Parity] Instance movement settings unavailable")); return; }
@@ -168,20 +186,43 @@ void ALocalRubberbandMoverPawn::SetupPlayerInputComponent(UInputComponent* Input
 void ALocalRubberbandMoverPawn::Move(const FInputActionValue& V) { MoveAxes=V.Get<FVector2D>(); }
 void ALocalRubberbandMoverPawn::StopMove(const FInputActionValue&) { MoveAxes=FVector2D::ZeroVector; }
 void ALocalRubberbandMoverPawn::Look(const FInputActionValue& V) { const auto A=V.Get<FVector2D>(); AddControllerYawInput(A.X); AddControllerPitchInput(A.Y); }
-void ALocalRubberbandMoverPawn::JumpPressed(const FInputActionValue&) { bJumpHeld=bJumpEdge=true; }
+void ALocalRubberbandMoverPawn::JumpPressed(const FInputActionValue&)
+{
+#if WITH_EDITOR
+    if (bTestInput) return;
+#endif
+    bJumpHeld=bJumpEdge=true;
+}
 void ALocalRubberbandMoverPawn::JumpReleased(const FInputActionValue&) { bJumpHeld=false; }
+FVector ALocalRubberbandMoverPawn::GetMoveIntent() const
+{
+    if (!IsLocallyControlled() || !GetController()) return FVector::ZeroVector;
+#if WITH_EDITOR
+    if (bTestInput) return TestIntent.GetClampedToMaxSize(1.f);
+#endif
+    const FRotationMatrix Yaw(FRotator(0.f,GetController()->GetControlRotation().Yaw,0.f));
+    return (Yaw.GetUnitAxis(EAxis::X)*MoveAxes.Y+Yaw.GetUnitAxis(EAxis::Y)*MoveAxes.X).GetClampedToMaxSize(1.f);
+}
 void ALocalRubberbandMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& Cmd)
 {
     auto& Input=Cmd.InputCollection.FindOrAddMutableDataByType<FCharacterDefaultInputs>();
     const bool bLocal=IsLocallyControlled() && GetController();
     const FRotator Control=bLocal?GetController()->GetControlRotation():FRotator::ZeroRotator;
-    const FRotationMatrix Yaw(FRotator(0.f,Control.Yaw,0.f));
-    const FVector Intent=bLocal&&bResearchIntent&&GetLocalRole()==ROLE_AutonomousProxy?ResearchIntent:bLocal?(Yaw.GetUnitAxis(EAxis::X)*MoveAxes.Y+Yaw.GetUnitAxis(EAxis::Y)*MoveAxes.X).GetClampedToMaxSize(1.f):FVector::ZeroVector;
-    if(bLocal) RavsComponent->SetIntent(Intent);
+    const FVector Intent=GetMoveIntent();
+    if (bLocal && GetLocalRole()==ROLE_AutonomousProxy)
+    {
+        if (++ProducedInputSequence==0) ++ProducedInputSequence;
+        Cmd.InputCollection.FindOrAddMutableDataByType<FTxInputSequence>().Sequence=ProducedInputSequence;
+    }
     Input.ControlRotation=Control;
     Input.SetMoveInput(EMoveInputType::DirectionalIntent,Intent);
     Input.OrientationIntent=Intent.GetSafeNormal();
     Input.bIsJumpPressed=bLocal&&bJumpHeld; Input.bIsJumpJustPressed=bLocal&&bJumpEdge; bJumpEdge=false;
+#if WITH_EDITOR
+    if (bTestInput) { Input.bIsJumpPressed=false; Input.bIsJumpJustPressed=false; bJumpHeld=false; }
+    if (bTestInput && bLocal && GetLocalRole()==ROLE_AutonomousProxy)
+        TxTickRows+=FString::Printf(TEXT("%.6f,%d,%u,%.6f,%.6f\n"),FPlatformTime::Seconds(),SimTimeMs,ProducedInputSequence,Intent.X,Intent.Y);
+#endif
 }
 FVector ALocalRubberbandMoverPawn::GetVelocity() const
 {
@@ -197,106 +238,198 @@ FVector ALocalRubberbandMoverPawn::GetVelocity() const
 void ALocalRubberbandMoverPawn::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    UpdateRecoveryPresentation(DeltaSeconds);
+    // Only the position follows Display; retain the original root/control
+    // orientation policy. Do not inherit the display's speculative yaw.
+    CameraFollowAnchor->SetWorldRotation(Capsule->GetComponentQuat());
     if (auto* Anim=Mesh->GetSingleNodeInstance())
     {
-        const FVector V=GetVelocity();
-        const FVector Local=GetActorRotation().UnrotateVector(V);
+        const FVector V=bIsolated?DisplayVelocity:GetVelocity();
+        const FVector Local=(bIsolated?FRotator(0.f,DisplayYaw,0.f):GetActorRotation()).UnrotateVector(V);
         const float Direction=V.Size2D()>1.f?FMath::Clamp(FMath::RadiansToDegrees(FMath::Atan2(Local.Y,Local.X)),-45.0,45.0):0.f;
         Anim->SetBlendSpacePosition(bSpeedAxisX?FVector(V.Size2D(),Direction,0.f):FVector(Direction,V.Size2D(),0.f));
     }
 }
 
-// Only called for the fresh autonomous diagnostic pawn. No movement or collision changes.
-bool ALocalRubberbandMoverPawn::SetDiagnosticCameraFollow(bool bFollow)
-{
-    if (!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy || !CameraBoom || !Mesh || !Capsule) return false;
-    USceneComponent* Parent=bFollow?static_cast<USceneComponent*>(Mesh.Get()):static_cast<USceneComponent*>(Capsule.Get());
-    if (CameraBoom->GetAttachParent()==Parent) return true;
-    return CameraBoom->AttachToComponent(Parent,FAttachmentTransformRules::KeepWorldTransform);
-}
-
 bool ALocalRubberbandMoverPawn::SetDemoCameraPreset(int32 Preset)
 {
-    if (!CameraBoom || !FollowCamera || Preset<0 || Preset>3) return false;
-    if (Preset!=0 && (!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy)) return false;
+    if (!CameraBoom || !FollowCamera || Preset<1 || Preset>3) return false;
+    if (!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy) return false;
     if (Preset==DemoCameraPreset) return true;
-    auto& B=DemoCameraBackup;
-    if (DemoCameraPreset==0)
-    {
-        B.ArmTransform=CameraBoom->GetRelativeTransform();
-        B.CameraTransform=FollowCamera->GetRelativeTransform();
-        B.SocketOffset=CameraBoom->SocketOffset; B.TargetOffset=CameraBoom->TargetOffset;
-        B.ArmLength=CameraBoom->TargetArmLength; B.FOV=FollowCamera->FieldOfView;
-        B.bArmControl=CameraBoom->bUsePawnControlRotation; B.bCameraControl=FollowCamera->bUsePawnControlRotation;
-        B.bPitch=CameraBoom->bInheritPitch; B.bYaw=CameraBoom->bInheritYaw; B.bRoll=CameraBoom->bInheritRoll;
-    }
-    if (Preset==0)
-    {
-        CameraBoom->SetRelativeTransform(B.ArmTransform);
-        FollowCamera->SetRelativeTransform(B.CameraTransform);
-        CameraBoom->SocketOffset=B.SocketOffset; CameraBoom->TargetOffset=B.TargetOffset;
-        CameraBoom->TargetArmLength=B.ArmLength; FollowCamera->SetFieldOfView(B.FOV);
-        CameraBoom->bUsePawnControlRotation=B.bArmControl; FollowCamera->bUsePawnControlRotation=B.bCameraControl;
-        CameraBoom->bInheritPitch=B.bPitch; CameraBoom->bInheritYaw=B.bYaw; CameraBoom->bInheritRoll=B.bRoll;
-    }
-    else
-    {
-        constexpr float ArmLengths[]={700.f,1100.f,1700.f};
-        // UE pitch is measured from horizontal: -72.5 = 17.5 degrees from down.
-        // Keep control yaw for camera-relative WASD, but do not inherit controller pitch/roll.
-        CameraBoom->bUsePawnControlRotation=true;
-        CameraBoom->bInheritPitch=false; CameraBoom->bInheritYaw=true; CameraBoom->bInheritRoll=false;
-        CameraBoom->SetRelativeRotation(FRotator(-72.5f,0.f,0.f));
-        CameraBoom->TargetArmLength=ArmLengths[Preset-1];
-        CameraBoom->SocketOffset=FVector::ZeroVector; CameraBoom->TargetOffset=FVector::ZeroVector;
-        FollowCamera->bUsePawnControlRotation=false;
-        FollowCamera->SetRelativeTransform(FTransform::Identity);
-        FollowCamera->SetFieldOfView(65.f);
-    }
+    constexpr float ArmLengths[]={700.f,1100.f,1700.f};
+    // UE pitch is measured from horizontal: -72.5 = 17.5 degrees from down.
+    // Keep control yaw for camera-relative WASD, but do not inherit controller pitch/roll.
+    CameraBoom->bUsePawnControlRotation=true;
+    CameraBoom->bInheritPitch=false; CameraBoom->bInheritYaw=true; CameraBoom->bInheritRoll=false;
+    CameraBoom->SetRelativeRotation(FRotator(-72.5f,0.f,0.f));
+    CameraBoom->TargetArmLength=ArmLengths[Preset-1];
+    CameraBoom->SocketOffset=FVector::ZeroVector; CameraBoom->TargetOffset=FVector::ZeroVector;
+    FollowCamera->bUsePawnControlRotation=false;
+    FollowCamera->SetRelativeTransform(FTransform::Identity);
+    FollowCamera->SetFieldOfView(65.f);
     DemoCameraPreset=Preset;
-    // A deliberate lens/arm change is not a rollback. Do not carry camera recovery across it.
-    CameraRavs.reset(); CameraRavsFrame=~uint64(0);
-    bRavsCameraSample=bRavsCameraBlocked=bRavsCameraEligible=false;
     return true;
 }
 
-void ALocalRubberbandMoverPawn::ConfigureRavs(int32 Mode)
-{
-    if(IsLocallyControlled() && GetLocalRole()==ROLE_AutonomousProxy) { CameraRavs.s=RavsCamera::forMode(Mode); CameraRavs.reset(); CameraRavsFrame=~uint64(0); bRavsCameraBlocked=bRavsCameraSample=bRavsCameraEligible=false; RavsComponent->Configure(Mover,NativeVisualAnchor,MitigationVisualAnchor,Capsule,Mode); }
-}
-
-URollbackAdaptiveSmoothingComponent* ALocalRubberbandMoverPawn::GetRavs() const { return RavsComponent.Get(); }
 USceneComponent* ALocalRubberbandMoverPawn::GetNativeVisualAnchor() const { return NativeVisualAnchor.Get(); }
+USceneComponent* ALocalRubberbandMoverPawn::GetDisplayAnchor() const { return MitigationVisualAnchor.Get(); }
 
-// View-only stabilization after normal spring-arm evaluation. Never edits component or pawn transforms.
-void ALocalRubberbandMoverPawn::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
+void ALocalRubberbandMoverPawn::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
-    Super::CalcCamera(DeltaTime,OutResult);
-    if(!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy || !RavsComponent || !CameraBoom || !MitigationVisualAnchor) return;
-    RavsBaseCamera=OutResult.Location; RavsBaseCameraFrame=GFrameCounter;
-    bRavsCameraSample=true;
-    if(RavsComponent->GetMode()!=12 && RavsComponent->GetMode()!=13 && RavsComponent->GetMode()!=14) return;
-    const auto ToXY=[](const FVector& V){return Ravs::V{V.X,V.Y};};
-    if(CameraRavsFrame!=GFrameCounter)
-    {
-        CameraRavsFrame=GFrameCounter;
-        bRavsCameraBlocked=false;
-        bRavsCameraEligible=RavsComponent->IsCameraCorrectionEligible();
-        CameraRavs.step({ToXY(MitigationVisualAnchor->GetComponentLocation()),ToXY(OutResult.Location),ToXY(GetVelocity()),DeltaTime,bRavsCameraEligible});
-    }
-    const auto& E=CameraRavs.out.offset;
-    if(E.len()<1e-6) return;
-    const FVector Desired=OutResult.Location+FVector(E.x,E.y,0.);
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(RavsCameraSafety),false,this);
-    FHitResult Hit;
-    const auto Shape=FCollisionShape::MakeSphere(FMath::Max(5.f,CameraBoom->ProbeSize));
-    // Reject on either camera-path or arm-path obstruction. Native spring-arm collision remains authoritative.
-    const FVector ArmOrigin=CameraBoom->GetComponentLocation()+CameraBoom->TargetOffset;
-    if(!GetWorld() || CameraBoom->IsCollisionFixApplied() ||
-       GetWorld()->SweepSingleByChannel(Hit,OutResult.Location,Desired,FQuat::Identity,CameraBoom->ProbeChannel,Shape,Params) ||
-       GetWorld()->SweepSingleByChannel(Hit,ArmOrigin,Desired,FQuat::Identity,CameraBoom->ProbeChannel,Shape,Params))
-    {
-        CameraRavs.rejectOffset(); bRavsCameraBlocked=true; return;
-    }
-    OutResult.Location=Desired;
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,ConsumedInputSequence,COND_OwnerOnly);
 }
+
+void ALocalRubberbandMoverPawn::ObserveServerInput(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd)
+{
+    if (!HasAuthority() || Step.bIsResimulating) return;
+#if WITH_EDITOR
+    if (bTestInput)
+    {
+        const auto* Marker=Cmd.InputCollection.FindDataByType<FTxInputSequence>();
+        const auto* Input=Cmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+        const FVector V=Input?Input->GetMoveInput():FVector::ZeroVector;
+        TxTickRows+=FString::Printf(TEXT("%.6f,%d,%u,%.6f,%.6f\n"),FPlatformTime::Seconds(),Step.ServerFrame,Marker?Marker->Sequence:0u,V.X,V.Y);
+    }
+#endif
+    // Observation only: server consumes native NP inputs at its own fixed tick rate.
+    // A held/repeated command must not look like a fresh acknowledgement.
+    if (const auto* Marker=Cmd.InputCollection.FindDataByType<FTxInputSequence>())
+        if (Marker->Sequence!=0 && TxRecovery::IsNewer(Marker->Sequence,ConsumedInputSequence)) ConsumedInputSequence=Marker->Sequence;
+}
+
+void ALocalRubberbandMoverPawn::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (Mover)
+    {
+        Mover->OnPreSimulationTick.RemoveDynamic(this,&ALocalRubberbandMoverPawn::ObserveServerInput);
+    }
+    Super::EndPlay(Reason);
+}
+
+const TCHAR* ALocalRubberbandMoverPawn::GetRecoveryLabel() const
+{
+    if (bSafetyFallback && Recovery.phase!=TxRecovery::Phase::Normal) return TEXT("Safety fallback");
+    switch(Recovery.phase)
+    {
+        case TxRecovery::Phase::Waiting: return TEXT("Local prediction");
+        case TxRecovery::Phase::Recovering: return TEXT("Recovering");
+        default: return TEXT("Normal");
+    }
+}
+
+void ALocalRubberbandMoverPawn::FollowNativePresentation(const FVector& Native,const FVector& Velocity)
+{
+    if (bIsolated)
+    {
+        MitigationVisualAnchor->SetAbsolute(false,false,false);
+        MitigationVisualAnchor->SetRelativeLocationAndRotation(FVector::ZeroVector,FRotator::ZeroRotator);
+    }
+    bIsolated=false;
+    DisplayPosition=Native;
+    DisplayVelocity=FVector(Velocity.X,Velocity.Y,0.);
+    DisplayYaw=(NativeVisualAnchor->GetComponentQuat()*VisualBaseRotation.Inverse()).Rotator().Yaw;
+    bPresentationInitialized=true;
+}
+
+bool ALocalRubberbandMoverPawn::IsDisplayPositionSafe(const FVector& Candidate,const FVector& NativeBase) const
+{
+    // The speculative mesh must not cross a blocker or leave the supported flat-ground space.
+    // This is a conservative presentation guard, never a change to authoritative collision.
+    FVector Gap=Candidate-NativeBase; Gap.Z=0.;
+    if (Candidate.ContainsNaN() || Gap.SizeSquared()>1000.*1000. || !GetWorld()) return false;
+    const FVector Root=Capsule->GetComponentLocation();
+    const FVector Target=Root+Gap;
+    FVector OldGap=DisplayPosition-NativeBase; OldGap.Z=0.;
+    const FVector From=Root+OldGap;
+    const float Radius=Capsule->GetScaledCapsuleRadius();
+    const auto Shape=FCollisionShape::MakeCapsule(Radius,FMath::Max(Radius,Capsule->GetScaledCapsuleHalfHeight()-2.f));
+    FHitResult Hit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(TxDisplaySafety),false,this);
+    const auto Blocked=[&](const FVector& A,const FVector& B)
+    {
+        return !A.Equals(B,.01) && GetWorld()->SweepSingleByProfile(Hit,A,B,Capsule->GetComponentQuat(),Capsule->GetCollisionProfileName(),Shape,Params);
+    };
+    if (Blocked(From,Target) || Blocked(Root,Target)) return false;
+    // Ground support: do not extrapolate a jump, a fall, or movement off an edge.
+    return GetWorld()->SweepSingleByProfile(Hit,Target,Target-FVector(0.,0.,12.),Capsule->GetComponentQuat(),Capsule->GetCollisionProfileName(),Shape,Params)
+        && !Hit.bStartPenetrating && Hit.ImpactNormal.Z>=Settings->MaxWalkSlopeCosine;
+}
+
+void ALocalRubberbandMoverPawn::UpdateRecoveryPresentation(float Dt)
+{
+    if (!bReady) return;
+    if (!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy)
+    {
+        if (bPresentationInitialized)
+        {
+            FollowNativePresentation(NativeVisualAnchor->GetComponentLocation(),FVector::ZeroVector);
+            Recovery=TxRecovery::State{};
+            bPresentationInitialized=false;
+            bSafetyFallback=false;
+        }
+        return;
+    }
+    const double Now=FPlatformTime::Seconds();
+    const FVector Native=NativeVisualAnchor->GetComponentLocation();
+    const FVector Velocity=GetVelocity();
+    const auto PreviousPhase=Recovery.phase;
+    // Detect a gross Native displacement using the last displayed position BEFORE
+    // copying Native into Display. Never use the editor packet injection flag.
+    const FVector NativeDelta=Native-DisplayPosition;
+    const bool bNativeJump=bPresentationInitialized && PreviousPhase==TxRecovery::Phase::Normal
+        && TxRecovery::IsNativeJump({NativeDelta.X,NativeDelta.Y},Settings->MaxSpeed,Dt);
+    Recovery.update(Now,ProducedInputSequence,ConsumedInputSequence,bNativeJump);
+    if (Recovery.phase!=PreviousPhase) PhaseStartTime=Now;
+    if (Recovery.phase==TxRecovery::Phase::Normal)
+    {
+        bSafetyFallback=false;
+        FollowNativePresentation(Native,Velocity);
+        return;
+    }
+    const bool bWaiting=Recovery.phase==TxRecovery::Phase::Waiting;
+    // Once a guard fails, do not repeatedly detach and snap within the same outage.
+    if (bSafetyFallback || !bPresentationInitialized || Dt<=0.f || Dt>.1f || bJumpHeld || FMath::Abs(Velocity.Z)>50. || Now-PhaseStartTime>(bWaiting?2.0:3.0))
+    {
+        bSafetyFallback=true;
+        FollowNativePresentation(Native,Velocity);
+        if (!bWaiting) Recovery.finishRecovery();
+        return;
+    }
+    const FVector Intent=GetMoveIntent();
+    const auto V=TxRecovery::AdvanceVelocity({DisplayVelocity.X,DisplayVelocity.Y},{Intent.X,Intent.Y},
+        FMath::Max(0.,static_cast<double>(Settings->MaxSpeed)),FMath::Max(0.,static_cast<double>(Settings->Acceleration)),FMath::Max(0.,static_cast<double>(Settings->Deceleration)),Dt);
+    DisplayVelocity=FVector(V.x,V.y,0.);
+    TxRecovery::XY Next{DisplayPosition.X+V.x*Dt,DisplayPosition.Y+V.y*Dt};
+    if (!bWaiting) Next=TxRecovery::RecoveryStep({DisplayPosition.X,DisplayPosition.Y},V,
+        {Native.X,Native.Y},Settings->MaxSpeed,Dt);
+    const FVector Candidate(Next.x,Next.y,Native.Z);
+    const FVector NativeBase=Capsule->GetComponentTransform().TransformPosition(VisualBaseLocation);
+    if (!IsDisplayPositionSafe(Candidate,NativeBase))
+    {
+        bSafetyFallback=true;
+        FollowNativePresentation(Native,Velocity);
+        if (!bWaiting) Recovery.finishRecovery();
+        return;
+    }
+    const float NativeYaw=(NativeVisualAnchor->GetComponentQuat()*VisualBaseRotation.Inverse()).Rotator().Yaw;
+    const float DesiredYaw=bWaiting?(Intent.IsNearlyZero()?DisplayYaw:static_cast<float>(Intent.Rotation().Yaw)):NativeYaw;
+    DisplayYaw=FMath::FixedTurn(DisplayYaw,DesiredYaw,FMath::Max(0.f,static_cast<float>(Settings->TurningRate))*Dt);
+    if (!bWaiting && FVector::Dist2D(Candidate,Native)<=1.
+        && FVector::Dist2D(DisplayPosition,Native)<=(Settings->MaxSpeed+400.)*Dt
+        && FMath::Abs(FMath::FindDeltaAngleDegrees(DisplayYaw,NativeYaw))<=2.)
+    {
+        Recovery.finishRecovery();
+        FollowNativePresentation(Native,Velocity);
+        return;
+    }
+    // Absolute location/rotation keep later parent Root/Native changes from dragging the mesh.
+    if (!bIsolated) MitigationVisualAnchor->SetAbsolute(true,true,false);
+    bIsolated=true;
+    DisplayPosition=Candidate;
+    MitigationVisualAnchor->SetWorldLocationAndRotation(DisplayPosition,FRotator(0.f,DisplayYaw,0.f).Quaternion()*VisualBaseRotation);
+}
+
+#if WITH_EDITOR
+float ALocalRubberbandMoverPawn::GetTxMaxSpeed() const { return Settings?Settings->MaxSpeed:0.f; }
+#endif

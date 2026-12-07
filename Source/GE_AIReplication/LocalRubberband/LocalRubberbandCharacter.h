@@ -11,13 +11,4 @@ public:
     ALocalRubberbandCharacter(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="LocalRubberband")
     TObjectPtr<ULocalRubberbandInputScriptComponent> InputScript;
-protected:
-    virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
-private:
-    void DemoToggleMitigation();
-    void DemoToggleFaults();
-    void ManualStart();
-    void ManualInject();
-    void ManualBurst();
-    void ManualStop();
 };

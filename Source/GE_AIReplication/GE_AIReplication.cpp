@@ -5,6 +5,7 @@
 
 #if WITH_EDITOR
 #include "Combat/ReactionEnvironmentComponent.h"
+#include "LocalRubberband/LocalRubberbandComparisonSubsystem.h"
 #include "ComponentVisualizer.h"
 #include "Components/CapsuleComponent.h"
 #include "Editor/UnrealEdEngine.h"
@@ -50,6 +51,7 @@ class FGEAIReplicationModule final : public FDefaultGameModuleImpl
 {
     void StartupModule() override
     {
+        ULocalRubberbandComparisonSubsystem::RegisterTxWorkerStartup();
         if (GUnrealEd) RegisterVisualizer();
         else FCoreDelegates::GetOnPostEngineInit().AddRaw(this, &FGEAIReplicationModule::RegisterVisualizer);
     }

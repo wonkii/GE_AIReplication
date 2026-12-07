@@ -1,5 +1,8 @@
 # 실험 실행·분석 스크립트
 
+> 현행 로컬 TX 완화 자동 검증은 `analyze_tx_tests.py` 및 `../Testing/run_tx_parallel.py`를 사용한다. [TX 실행 가이드](../../docs/LocalRubberband/02_Experiment_Guide.md) 참고. 아래 기존 Enemy/SharpMovement 분석은 별도 연구로 유지한다.
+
+
 새 결과물에는 [팀 Saved 규칙](../../docs/Legacy/Workflow/Saved_결과물_관리.md)에 따라 README를 자동 생성한다. 분석기의 기본 출력은 입력 폴더의 `_analysis/<작업ID>/`이며, `--out`을 지정하면 해당 작업 폴더를 사용한다. 같은 폴더로 분석을 반복하면 결과가 갱신되므로 서로 다른 작업은 다른 출력 폴더를 지정한다.
 
 > native Recorder가 기존 분석 CSV 양식에 연결되어 있다. 아래 로그 변환 안내는 기존 저빈도 기록 분석에도 사용할 수 있다.
