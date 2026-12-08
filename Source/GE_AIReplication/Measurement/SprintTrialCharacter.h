@@ -64,6 +64,10 @@ public:
 	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& View) override;
 	bool InitializePresentation(const ACharacter& Original);
 	bool HasTrialPresentation() const;
+	FVector GetTrialMeshCenter() const;
+	void SampleObserverMesh(const FVector& Forward);
+	double GetObserverReverseCm() const { return ObserverReverseCm; }
+	double GetObserverUpdateGapMs() const { return ObserverUpdateGapMs; }
 
 	TOptional<FMinimalViewInfo> TrialCamera;
 	int32 TrialPhase = INDEX_NONE;
@@ -88,6 +92,10 @@ private:
 	void OnRep_TrialPresentation();
 
 	bool bPresentationApplied = false;
+	TOptional<FVector> LastObserverMesh;
+	double ObserverReverseCm = 0.;
+	double LastObserverUpdate = 0.;
+	double ObserverUpdateGapMs = 0.;
 };
 
 UCLASS()
@@ -97,6 +105,16 @@ class USprintObservedMovement : public UCharacterMovementComponent
 
 public:
 	explicit USprintObservedMovement(const FObjectInitializer& Initializer);
+	struct FVideoCorrection
+	{
+		FVector BeforeZeroOrigin, AfterZeroOrigin;
+		double ExpiresAt;
+		int32 Receipts;
+	};
+	void BeginVideoMeasurement(double Start, double End, bool bInTapCompare = false);
+	bool IsTapCompareMeasurement() const { return bTapCompareMeasurement; }
+	int32 GetVideoCorrectionCount() const { return VideoCorrectionCount; }
+	const TArray<FVideoCorrection>& GetVideoCorrections() const { return VideoCorrections; }
 	void RecordOwnerMove(float Timestamp, bool bRun);
 	void EnableIndependentSprintBit();
 	bool IsLastAppliedSprint() const { return LastAppliedCap == USprintTrialPolicy::RunSpeed; }
@@ -107,6 +125,7 @@ protected:
 		const FSavedMove_Character* OldMove) override;
 	virtual void ReplicateMoveToServer(float DeltaTime, const FVector& NewAcceleration) override;
 	virtual void PerformMovement(float DeltaTime) override;
+	virtual void HandleImpact(const FHitResult& Hit, float TimeSlice, const FVector& MoveDelta) override;
 	virtual void MoveAutonomous(float ClientTimeStamp, float DeltaTime, uint8 Flags, const FVector& NewAcceleration) override;
 	virtual void OnClientTimeStampResetDetected() override;
 	virtual void ServerMoveHandleClientError(float TimeStamp, float DeltaTime, const FVector& Accel,
@@ -152,6 +171,11 @@ private:
 	int32 OwnerEpoch = 0;
 	float LastOwnerTimestamp = 0.f;
 	TOptional<FVector> BeforeCorrection;
+	TOptional<FVector2D> VideoMeasurement;
+	bool bTapCompareMeasurement = false;
+	TArray<FVideoCorrection> VideoCorrections;
+	int32 VideoCorrectionCount = 0;
+	int32 PendingVideoReceipts = 0;
 	float CorrectionTimestamp = 0.f;
 	int32 CorrectionEpoch = 0;
 	bool bPredicting = false;

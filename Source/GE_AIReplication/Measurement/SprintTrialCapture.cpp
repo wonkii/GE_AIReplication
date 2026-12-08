@@ -14,8 +14,10 @@ USprintTrialCapture* USprintTrialCapture::Find(const UWorld* World)
 
 bool USprintTrialCapture::Open(const FString& Root, const FString& Role, const FGuid& InTrialId, bool bProfile)
 {
+	StopTapFrames();
 	bRecording = false;
 	bProfiling = bProfile;
+	bPreventionDiagnostics = false;
 	Dropped = 0;
 	Events.Reset();
 	Timings.Reset();
@@ -29,6 +31,35 @@ bool USprintTrialCapture::Open(const FString& Root, const FString& Role, const F
 	TrialId = InTrialId;
 	Directory = FPaths::Combine(Root, Role);
 	return Files.Open(Directory, 64);
+}
+
+void USprintTrialCapture::EnableTapFrames(ASprintTrialCharacter& Character)
+{
+	StopTapFrames();
+	TapFrameCharacter = &Character;
+	TapFrameHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &USprintTrialCapture::RecordTapFrame);
+}
+
+void USprintTrialCapture::StopTapFrames()
+{
+	if (TapFrameHandle.IsValid())
+	{
+		FWorldDelegates::OnWorldPostActorTick.Remove(TapFrameHandle);
+		TapFrameHandle.Reset();
+	}
+	TapFrameCharacter.Reset();
+	LastTapFrameTime = 0.;
+}
+
+void USprintTrialCapture::RecordTapFrame(UWorld* World, ELevelTick TickType, float DeltaSeconds)
+{
+	if (World != GetWorld() || !TapFrameCharacter.IsValid()) { return; }
+	const double Now = FPlatformTime::Seconds();
+	if (bRecording && LastTapFrameTime > 0.)
+	{
+		Record(*TapFrameCharacter, TEXT("TapFrame"), 0.f, 0, TapFrameCharacter->GetTrialMeshCenter(), Now - LastTapFrameTime);
+	}
+	LastTapFrameTime = Now;
 }
 
 bool USprintTrialCapture::Signal(const TCHAR* Name, const FString& Text)
@@ -45,6 +76,7 @@ bool USprintTrialCapture::Signal(const TCHAR* Name, const FString& Text)
 
 bool USprintTrialCapture::Finish()
 {
+	StopTapFrames();
 	bRecording = false;
 	FlushProfile();
 	if (!Files.Flush())
@@ -57,6 +89,7 @@ bool USprintTrialCapture::Finish()
 
 void USprintTrialCapture::Fail(const FString& Reason)
 {
+	StopTapFrames();
 	bRecording = false;
 	FlushProfile();
 	Files.Flush();
@@ -78,7 +111,7 @@ void USprintTrialCapture::Record(const ASprintTrialCharacter& Character, const T
 	const double MeshOffset = FVector::Dist(Mesh, Character.GetActorTransform().TransformPosition(Character.GetBaseTranslationOffset()));
 	const FEvent Sample{Event, GetWorld()->GetTimeSeconds(), MoveTime, Epoch, Phase, Position, Other,
 		Movement->Velocity.Size2D(), Movement->GetMaxSpeed(), MeshOffset, Value, FPlatformTime::Seconds(),
-		Delta, AppliedCap, Intent, Movement->PackNetworkMovementMode(), ModeBefore, PeerMode, Forced, Packet};
+		Delta, AppliedCap, Intent, Movement->PackNetworkMovementMode(), ModeBefore, PeerMode, Forced, Packet, GFrameCounter};
 	if (bProfiling)
 	{
 		if (Events.Num() < 16384) { Events.Add(Sample); }
@@ -91,12 +124,12 @@ void USprintTrialCapture::Record(const ASprintTrialCharacter& Character, const T
 void USprintTrialCapture::WriteEvent(const FEvent& Event)
 {
 	Files.Add(TEXT("events.csv"),
-		TEXT("Event,WorldSeconds,MoveTime,Epoch,Phase,X,Y,Z,OtherX,OtherY,OtherZ,Speed,MaxSpeed,MeshOffset,Value,PlatformSeconds,Delta,Intent,Mode,ModeBefore,PeerMode,Forced,AppliedCap,PacketCandidate"),
-		FString::Printf(TEXT("%s,%.9f,%.9g,%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.9g,%.9f,%.9g,%d,%d,%d,%d,%d,%.6f,%d"),
+		TEXT("Event,WorldSeconds,MoveTime,Epoch,Phase,X,Y,Z,OtherX,OtherY,OtherZ,Speed,MaxSpeed,MeshOffset,Value,PlatformSeconds,Delta,Intent,Mode,ModeBefore,PeerMode,Forced,AppliedCap,PacketCandidate,Frame"),
+		FString::Printf(TEXT("%s,%.9f,%.9g,%d,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.9g,%.9f,%.9g,%d,%d,%d,%d,%d,%.6f,%d,%llu"),
 			Event.Name, Event.WorldTime, Event.MoveTime, Event.Epoch, Event.Phase,
 			Event.Position.X, Event.Position.Y, Event.Position.Z, Event.Other.X, Event.Other.Y, Event.Other.Z,
 			Event.Speed, Event.MaxSpeed, Event.MeshOffset, Event.Value, Event.PlatformSeconds, Event.Delta,
-			Event.Intent, Event.Mode, Event.ModeBefore, Event.PeerMode, Event.Forced, Event.AppliedCap, Event.Packet));
+			Event.Intent, Event.Mode, Event.ModeBefore, Event.PeerMode, Event.Forced, Event.AppliedCap, Event.Packet, Event.Frame));
 }
 
 bool USprintTrialCapture::IsProfiling(const ASprintTrialCharacter& Character) const
@@ -124,7 +157,8 @@ void USprintTrialCapture::FlushProfile()
 	if (!bProfiling) { return; }
 	bProfiling = false;
 	for (const FEvent& Event : Events) { WriteEvent(Event); }
-	static const TCHAR* Names[] = {TEXT("Prediction"), TEXT("PredictionPhysics"), TEXT("Replay"), TEXT("ServerMove"), TEXT("StateRpc"), TEXT("Correction")};
+	static const TCHAR* Names[] = {TEXT("Prediction"), TEXT("PredictionPhysics"), TEXT("Replay"), TEXT("ServerMove"),
+		TEXT("StateRpc"), TEXT("Correction"), TEXT("FrameInterval")};
 	for (const FTiming& Timing : Timings)
 	{
 		Files.Add(TEXT("timing.csv"), TEXT("Event,Frame,StartSeconds,EndSeconds,MoveTime,Epoch,Moves"),
@@ -152,6 +186,7 @@ void USprintTrialCapture::FlushProfile()
 
 void USprintTrialCapture::Deinitialize()
 {
+	StopTapFrames();
 	Files.Close();
 	Super::Deinitialize();
 }

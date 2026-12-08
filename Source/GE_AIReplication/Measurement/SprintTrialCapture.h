@@ -9,7 +9,7 @@ class ASprintTrialCharacter;
 
 enum class ESprintProfileEvent : uint8
 {
-	Prediction, PredictionPhysics, Replay, ServerMove, StateRpc, Correction
+	Prediction, PredictionPhysics, Replay, ServerMove, StateRpc, Correction, FrameInterval
 };
 
 struct FSprintPackedMove
@@ -42,7 +42,10 @@ public:
 	bool Open(const FString& Root, const FString& Role, const FGuid& InTrialId, bool bProfile = false);
 	bool IsRecording() const { return bRecording; }
 	void Start() { bRecording = true; }
+	void EnableTapFrames(ASprintTrialCharacter& Character);
 	bool IsProfiling(const ASprintTrialCharacter& Character) const;
+	void EnablePreventionDiagnostics() { bPreventionDiagnostics = true; }
+	bool HasPreventionDiagnostics() const { return bPreventionDiagnostics && bRecording; }
 	void RecordTiming(ESprintProfileEvent Event, double Start, double End, float MoveTime = 0.f, int32 Epoch = 0, int32 Moves = 0);
 	void RecordPacked(FSprintPackedSample Sample, int32 Packet);
 	bool Signal(const TCHAR* Name, const FString& Text);
@@ -66,7 +69,9 @@ private:
 		double Speed, MaxSpeed, MeshOffset, Value;
 		double PlatformSeconds, Delta, AppliedCap;
 		int32 Intent, Mode, ModeBefore, PeerMode, Forced, Packet;
+		uint64 Frame;
 	};
+	bool bPreventionDiagnostics = false;
 	struct FTiming
 	{
 		ESprintProfileEvent Event;
@@ -77,6 +82,11 @@ private:
 	};
 	void WriteEvent(const FEvent& Event);
 	void FlushProfile();
+	void StopTapFrames();
+	void RecordTapFrame(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+	FDelegateHandle TapFrameHandle;
+	TWeakObjectPtr<ASprintTrialCharacter> TapFrameCharacter;
+	double LastTapFrameTime = 0.;
 
 	FSharpRecordingFiles Files;
 	FString Directory;

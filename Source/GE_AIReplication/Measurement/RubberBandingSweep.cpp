@@ -24,7 +24,7 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogRubberBandingSweep, Log, All);
 
-namespace
+namespace RubberBandingSweep
 {
 	constexpr int32 DelaysMs[] = {0, 100, 200, 300};
 	constexpr int32 StressDelayMs = 250;
@@ -878,7 +878,7 @@ namespace
 bool IsRubberBandingSweepActive(const UWorld* World)
 {
 #if !UE_BUILD_SHIPPING && DO_ENABLE_NET_TEST
-	return Sweep && World && Sweep->Participants.ContainsByPredicate([World](const FParticipant& Participant)
+	return RubberBandingSweep::Sweep && World && RubberBandingSweep::Sweep->Participants.ContainsByPredicate([World](const RubberBandingSweep::FParticipant& Participant)
 	{
 		return Participant.World.Get() == World;
 	});

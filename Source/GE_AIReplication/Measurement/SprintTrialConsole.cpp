@@ -8,16 +8,25 @@
 #include "SprintTrialCharacter.h"
 #include "SprintTrialProfile.h"
 #include "SprintTrialInput.h"
+#include "SprintTrialVideo.h"
+#include "SprintTapCompare.h"
+#include "SprintTapReport.h"
+#include "Camera/CameraActor.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "SharpMovement/Measurement/SharpRecordingFiles.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
+#include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/NetConnection.h"
 #include "Engine/NetDriver.h"
+#include "Engine/OverlapResult.h"
+#include "Engine/PlayerStartPIE.h"
 #include "EngineUtils.h"
+#include "GameFramework/HUD.h"
+#include "GameFramework/GameNetworkManager.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "HAL/FileManager.h"
@@ -36,6 +45,7 @@ namespace
 {
 	constexpr const TCHAR* Usage =
 		TEXT("SprintTrial.Run <SeparateRpc|MoveData> [Network] [Scenario] [Block] | CmcWalk Matrix [Block] | ProfileReport <batch-folder>");
+	constexpr const TCHAR* VideoUsage = TEXT("SprintTrial.Video <SeparateRpc|MoveData|MoveDataBit>");
 
 	void Announce(const FString& Message)
 	{
@@ -51,6 +61,8 @@ namespace
 		int32 Block = 1;
 		FIntVector Emulation = FIntVector(50, 50, 0);
 		bool bProfile = false;
+		bool bVideo = false;
+		bool bTapCompare = false;
 
 		bool ParseMatrix(TArray<FString> Args, const TCHAR* MatrixVariant)
 		{
@@ -107,35 +119,14 @@ namespace
 			Connection->InTotalPackets, Connection->OutTotalPackets) : FIntVector4(0);
 	}
 
-	struct FParticipant
+	struct FSuspendedPawn
 	{
-		TWeakObjectPtr<UWorld> World;
-		TWeakObjectPtr<UNetDriver> Driver;
-		TWeakObjectPtr<USprintTrialCapture> Capture;
-		TWeakObjectPtr<ASprintTrialCharacter> Subject;
 		TWeakObjectPtr<ACharacter> Original;
-		TWeakObjectPtr<AActor> OriginalView;
-		FPacketSimulationSettings NetworkBefore;
-		bool bOpened = false;
 		bool bFoundOriginal = false;
 		bool bHiddenBefore = false;
 		bool bCollisionBefore = false;
 		bool bMoveTickBefore = false;
 		bool bAlwaysRelevantBefore = false;
-
-		bool Configure(UWorld& InWorld)
-		{
-			World = &InWorld;
-			Driver = InWorld.GetNetDriver();
-			Capture = USprintTrialCapture::Find(&InWorld);
-			if (!Driver.IsValid() || !Capture.IsValid() || IsRubberBandingSweepActive(&InWorld)
-				|| URubberBandingCaptureSubsystem::GetActive(&InWorld) || Capture->IsRecording())
-			{
-				return false;
-			}
-			NetworkBefore = Driver->PacketSimulationSettings;
-			return true;
-		}
 
 		void SuspendOriginal(ACharacter* Character)
 		{
@@ -164,6 +155,41 @@ namespace
 		}
 	};
 
+	struct FParticipant : FSuspendedPawn
+	{
+		TWeakObjectPtr<UWorld> World;
+		TWeakObjectPtr<UNetDriver> Driver;
+		TWeakObjectPtr<USprintTrialCapture> Capture;
+		TWeakObjectPtr<ASprintTrialCharacter> Subject;
+		TWeakObjectPtr<AActor> OriginalView;
+		FPacketSimulationSettings NetworkBefore;
+		FSuspendedPawn ObserverAvatar;
+		bool bOpened = false;
+
+		bool Configure(UWorld& InWorld)
+		{
+			World = &InWorld;
+			Driver = InWorld.GetNetDriver();
+			Capture = USprintTrialCapture::Find(&InWorld);
+			if (!Driver.IsValid() || !Capture.IsValid() || IsRubberBandingSweepActive(&InWorld)
+				|| URubberBandingCaptureSubsystem::GetActive(&InWorld) || Capture->IsRecording())
+			{
+				return false;
+			}
+			NetworkBefore = Driver->PacketSimulationSettings;
+			return true;
+		}
+	};
+
+	ACharacter* FindPlayerCharacter(UWorld& World, int32 PlayerId)
+	{
+		for (TActorIterator<ACharacter> It(&World); It; ++It)
+		{
+			if (It->GetPlayerState() && It->GetPlayerState()->GetPlayerId() == PlayerId) { return *It; }
+		}
+		return nullptr;
+	}
+
 	constexpr int32 JitterSettings[] = {100, 200, 300};
 	constexpr int32 LossSettings[] = {0, 10, 20};
 	constexpr int32 BaseLagMs = 50;
@@ -175,6 +201,7 @@ namespace
 		int32 TapMs = INDEX_NONE;
 		FString Outcome = TEXT("Pending");
 		FString Detail;
+		FString AttemptId;
 
 		FString Name() const
 		{
@@ -219,7 +246,40 @@ namespace
 			Start(Args, World, nullptr);
 		}
 
-		void Start(const TArray<FString>& Args, UWorld* World, const TCHAR* MatrixVariant)
+		void RunVideo(const TArray<FString>& Args, UWorld* World)
+		{
+			if (Args.Num() != 1 || (Args[0] != TEXT("SeparateRpc") && Args[0] != TEXT("MoveData") && Args[0] != TEXT("MoveDataBit")))
+			{
+				Announce(VideoUsage);
+				return;
+			}
+			Start(Args, World, *Args[0], true);
+		}
+
+		void RunTapCompare(const TArray<FString>& Args, UWorld* World)
+		{
+			if (Args.Num() > 1 || (Args.Num() && Args[0] != TEXT("1") && Args[0] != TEXT("6")))
+			{
+				Announce(TEXT("SprintTrial.TapCompare [1|6]"));
+				return;
+			}
+			const int32 Blocks = Args.IsEmpty() || Args[0] == TEXT("6") ? 6 : 1;
+			Start(Args, World, TEXT("SeparateRpc"), true, Blocks);
+		}
+
+		void ToggleVideoOverlay(const TArray<FString>& Args, UWorld* World)
+		{
+			if (!World || World->WorldType != EWorldType::PIE || World->GetNetMode() != NM_Client
+				|| Args.Num() != 1 || (Args[0] != TEXT("on") && Args[0] != TEXT("off")))
+			{
+				Announce(TEXT("Enter SprintTrial.VideoOverlay on or off in the owning PIE client."));
+				return;
+			}
+			if (Options.bVideo && Stage != ETrialStage::Idle && World != Owner.World.Get()) { return; }
+			OverlayOffWorld = Args[0] == TEXT("off") ? World : nullptr;
+		}
+
+		void Start(const TArray<FString>& Args, UWorld* World, const TCHAR* MatrixVariant, bool bVideo = false, int32 TapBlocks = 0)
 		{
 			if (!World || World->WorldType != EWorldType::PIE || World->GetNetMode() != NM_Client)
 			{
@@ -228,11 +288,22 @@ namespace
 			}
 			if (Stage != ETrialStage::Idle)
 			{
-				Announce(TEXT("A sprint trial is already running. Enter SprintTrial.Close to cancel."));
+				Announce(FString::Printf(TEXT("Sprint trial %s is already running. Enter SprintTrial.Close to cancel."), *BatchId));
 				return;
 			}
 			Options = FOptions();
-			if (MatrixVariant)
+			if (bVideo)
+			{
+				Options.bVideo = true;
+				Options.Variant = MatrixVariant;
+				Options.Scenario = TEXT("Video");
+				if (TapBlocks)
+				{
+					Options.bTapCompare = true;
+					Options.Scenario = TEXT("TapCompare");
+				}
+			}
+			else if (MatrixVariant)
 			{
 				if (!Options.ParseMatrix(Args, MatrixVariant))
 				{
@@ -245,12 +316,12 @@ namespace
 				Announce(Usage);
 				return;
 			}
-			if (Options.bProfile)
+			if (Options.bProfile || Options.bTapCompare || (bVideo && Options.Variant == TEXT("MoveDataBit")))
 			{
 				const IConsoleVariable* PackedMoves = IConsoleManager::Get().FindConsoleVariable(TEXT("p.NetUsePackedMovementRPCs"));
 				if (!PackedMoves || PackedMoves->GetInt() == 0)
 				{
-					Announce(TEXT("SprintTrial profiling requires p.NetUsePackedMovementRPCs 1."));
+					Announce(TEXT("This sprint trial requires p.NetUsePackedMovementRPCs 1."));
 					return;
 				}
 			}
@@ -303,19 +374,60 @@ namespace
 				Announce(TEXT("Wait for the server copy of the character to stop on the floor."));
 				return;
 			}
+			auto* OwnerOnObserver = FindPlayerCharacter(*OtherClients[0], PlayerState->GetPlayerId());
+			ACharacter* ViewerOnOwner = nullptr;
+			ACharacter* ViewerOnServer = nullptr;
+			auto* ViewerPawn = Cast<ACharacter>(Viewer->GetPawn());
+			if (Options.bTapCompare)
+			{
+				if (Viewer->PlayerState)
+				{
+					const int32 ViewerId = Viewer->PlayerState->GetPlayerId();
+					ViewerOnOwner = FindPlayerCharacter(*World, ViewerId);
+					ViewerOnServer = FindPlayerCharacter(*Servers[0], ViewerId);
+				}
+				if (!ViewerPawn || !ViewerOnServer || ViewerOnServer == AuthorityPawn || !ViewerOnOwner || !OwnerOnObserver)
+				{
+					Announce(TEXT("Wait for both Lv_Jang player characters to replicate before starting TapCompare."));
+					return;
+				}
+			}
 
 			Cells.Reset();
+			TapPlan.Reset();
+			bTapOutputFailed = false;
 			CellIndex = 0;
 			BatchId.Reset();
 			bTookPossession = false;
 			Command = Options.Variant == TEXT("CmcWalk") ? TEXT("SprintTrial.Run CmcWalk Matrix")
 				: MatrixVariant ? FString(TEXT("SprintTrial.")) + MatrixVariant : TEXT("SprintTrial.Run");
-			if (!Args.IsEmpty()) { Command += TEXT(" ") + FString::Join(Args, TEXT(" ")); }
+			if (Options.bTapCompare)
+			{
+				Command = TEXT("SprintTrial.TapCompare");
+				if (!Args.IsEmpty()) { Command += TEXT(" ") + Args[0]; }
+			}
+			else if (bVideo) { Command = FString(TEXT("SprintTrial.Video ")) + Options.Variant; }
+			else if (!Args.IsEmpty()) { Command += TEXT(" ") + FString::Join(Args, TEXT(" ")); }
 			StartFoot = AuthorityPawn->GetActorLocation();
 			StartFoot.Z -= AuthorityPawn->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 			Camera = Local->PlayerCameraManager->GetCameraCacheView();
 			Camera.Location -= LocalPawn->GetActorLocation();
 			Heading = FRotator(0, MatrixVariant ? Camera.Rotation.Yaw : Local->GetControlRotation().Yaw, 0);
+			if (Options.bTapCompare)
+			{
+				if (UWorld::RemovePIEPrefix(Servers[0]->GetOutermost()->GetName()) != TEXT("/Game/JWJ/Lv_Jang"))
+				{
+					Announce(TEXT("Open /Game/JWJ/Lv_Jang for TapCompare."));
+					return;
+				}
+				StartFoot = SprintTapCompare::StartFoot();
+				Heading = SprintTapCompare::Heading();
+				TapPlan = SprintTapCompare::Plan(TapBlocks);
+			}
+			else if (bVideo)
+			{
+				if (!ResolveVideoStart(*Authority, *AuthorityPawn)) { return; }
+			}
 			if (MatrixVariant && !PrepareBatch())
 			{
 				Announce(TEXT("Could not create the sprint matrix output."));
@@ -349,16 +461,28 @@ namespace
 			OriginalServerRotation = Authority->GetControlRotation();
 			Owner.OriginalView = Local->GetViewTarget();
 			Observer.OriginalView = Viewer->GetViewTarget();
-			Owner.SuspendOriginal(LocalPawn);
-			for (TActorIterator<ACharacter> It(OtherClients[0]); It; ++It)
+			if (Options.bTapCompare)
 			{
-				if (It->GetPlayerState() && It->GetPlayerState()->GetPlayerId() == PlayerState->GetPlayerId())
-				{
-					Observer.SuspendOriginal(*It);
-					break;
-				}
+				PreviousTapMaxFps = GEngine->GetMaxFPS();
+				GEngine->SetMaxFPS(60.f);
+				OverlayOffWorld.Reset();
+				TapTimeline = TEXT("Owner and observer connected");
+				TapCard.Reset();
 			}
+			if (bVideo) { BeginVideoPresentation(*Local, *Viewer); }
+			else { ClearVideoPresentation(false); }
+			Owner.SuspendOriginal(LocalPawn);
+			Observer.SuspendOriginal(OwnerOnObserver);
 			Server.SuspendOriginal(AuthorityPawn);
+			if (Options.bTapCompare)
+			{
+				UE_LOG(LogSprintTrialConsole, Display, TEXT("TapCompare start foot %s | parked owner %s at %s | parked observer %s at %s"),
+					*StartFoot.ToString(), *AuthorityPawn->GetName(), *AuthorityPawn->GetActorLocation().ToString(),
+					*ViewerOnServer->GetName(), *ViewerOnServer->GetActorLocation().ToString());
+				Owner.ObserverAvatar.SuspendOriginal(ViewerOnOwner);
+				Observer.ObserverAvatar.SuspendOriginal(ViewerPawn);
+				Server.ObserverAvatar.SuspendOriginal(ViewerOnServer);
+			}
 			SetNetwork(FPacketSimulationSettings());
 			Stage = ETrialStage::NextCell;
 			Deadline = FPlatformTime::Seconds();
@@ -371,16 +495,166 @@ namespace
 		{
 			if (Stage != ETrialStage::Idle && World && (World == Owner.World.Get() || World == Observer.World.Get()))
 			{
-				Stop(TEXT("Cancelled from a PIE client."));
+				Stop(TEXT("Cancelled from a PIE client."), true);
 			}
 		}
 
 	private:
+		bool ResolveVideoStart(const APlayerController& Controller, const ACharacter& Pawn)
+		{
+			UWorld* World = Controller.GetWorld();
+			if (UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) != TEXT("/Game/JWJ/Lv_Jang"))
+			{
+				Announce(TEXT("Open /Game/JWJ/Lv_Jang before running SprintTrial.Video."));
+				return false;
+			}
+			const auto* Start = Cast<APlayerStart>(Controller.StartSpot.Get());
+			if (!Start || Start->IsA<APlayerStartPIE>())
+			{
+				Announce(TEXT("The owning controller has no level Player Start. In PIE, spawn at Default Player Start."));
+				return false;
+			}
+			const double HalfHeight = Pawn.GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+			const FVector Origin = Start->GetActorLocation();
+			FCollisionQueryParams Query(SCENE_QUERY_STAT(SprintVideoStart), false, &Pawn);
+			Query.AddIgnoredActor(Start);
+			FHitResult Ground;
+			if (!World->LineTraceSingleByChannel(Ground, Origin, Origin - FVector(0, 0, 3. * HalfHeight), ECC_Pawn, Query)
+				|| !Pawn.GetCharacterMovement()->IsWalkable(Ground))
+			{
+				Announce(FString::Printf(TEXT("No walkable floor below Player Start %s."), *Start->GetName()));
+				return false;
+			}
+			StartFoot = Ground.ImpactPoint;
+			Heading = FRotator(0, Start->GetActorRotation().Yaw, 0);
+			VideoStartName = Start->GetName();
+			return true;
+		}
+
+		void BeginVideoPresentation(APlayerController& Local, APlayerController& Viewer)
+		{
+			ClearVideoPresentation(false);
+			VideoOwner = &Local;
+			VideoObserver = &Viewer;
+			VideoHeader = Options.Variant;
+			VideoConditions.Reset();
+			VideoProgress = TEXT("Preparing");
+			VideoCount = 0;
+			VideoHud = AHUD::OnHUDPostRender.AddRaw(this, &FTrialLauncher::DrawVideoHud);
+			VideoWorldTick = FWorldDelegates::OnWorldPostActorTick.AddRaw(this, &FTrialLauncher::DrawVideoWorld);
+			VideoPIEEnded = FEditorDelegates::PrePIEEnded.AddLambda([this](bool) { ClearVideoPresentation(true); });
+		}
+
+		void ClearVideoPresentation(bool bResetOverlay)
+		{
+			AHUD::OnHUDPostRender.Remove(VideoHud);
+			FWorldDelegates::OnWorldPostActorTick.Remove(VideoWorldTick);
+			FEditorDelegates::PrePIEEnded.Remove(VideoPIEEnded);
+			VideoOwner.Reset();
+			VideoObserver.Reset();
+			if (bResetOverlay) { OverlayOffWorld.Reset(); }
+		}
+
+		void DrawVideoHud(AHUD* Hud, UCanvas* Canvas) const
+		{
+			const bool bOwner = Hud->GetOwningPlayerController() == VideoOwner.Get();
+			if (!Canvas || !VideoOwner.IsValid() || OverlayOffWorld == VideoOwner->GetWorld()
+				|| (!bOwner && Hud->GetOwningPlayerController() != VideoObserver.Get()))
+			{
+				return;
+			}
+			const auto Draw = [Canvas](const FString& Label, double X, double Y, const FLinearColor& Color)
+			{
+				Canvas->K2_DrawText(GEngine->GetMediumFont(), Label, FVector2D(X, Y), FVector2D(.9, .9),
+					Color, 0.f, FLinearColor::Black, FVector2D::UnitVector, false, false, true, FLinearColor::Black);
+			};
+			Draw(bOwner ? TEXT("Autonomous Proxy | owner") : TEXT("Simulated Proxy | observer"), 16, 48, FLinearColor::White);
+			Draw(VideoHeader, 16, 69, FLinearColor::White);
+			Draw(VideoConditions, 16, 90, FLinearColor::White);
+			Draw(VideoProgress, 16, 111, FLinearColor::White);
+			if (Options.bTapCompare)
+			{
+				Draw(TapTimeline, 16, 153, FLinearColor::Yellow);
+				if (!bOwner && Observer.Subject.IsValid())
+				{
+					Draw(FString::Printf(TEXT("Observer update gap %.1f ms | reverse mesh %.2f cm"),
+						Observer.Subject->GetObserverUpdateGapMs(), Observer.Subject->GetObserverReverseCm()), 16, 174, FLinearColor(FColor::Cyan));
+				}
+				Draw(TEXT("Green server | Cyan capsule | Yellow mesh | Pink: owner before -> correction target"), 16, 197, FLinearColor::White);
+				double Y = 220.;
+				if (!TapCard.IsEmpty())
+				{
+					TArray<FString> Fields;
+					TapCard.ParseIntoArray(Fields, TEXT(" | "), true);
+					for (const FString& Field : Fields)
+					{
+						Draw(Field, 16, Y, FLinearColor::White);
+						Y += 21.;
+					}
+				}
+				if (Stage == ETrialStage::Idle)
+				{
+					Draw(TEXT("Results: Saved/Tasks/"), 16, Y, FLinearColor::White);
+					Draw(FPaths::GetCleanFilename(BatchDirectory), 16, Y + 21., FLinearColor::White);
+				}
+				Draw(VideoInputStart.IsSet() ? FString::Printf(TEXT("Owner corrections [0,8s): %d"), CurrentVideoCount())
+					: FString(TEXT("Owner corrections [0,8s): pending")), 16, 132, FLinearColor::White);
+				return;
+			}
+			Draw(FString::Printf(TEXT("Owner corrections received: %d"), CurrentVideoCount()), 16, 132, FLinearColor::White);
+			Draw(TEXT("Green: server"), 16, 165, FLinearColor::Green);
+			Draw(TEXT("Cyan: client capsule"), 16, 186, FLinearColor(FColor::Cyan));
+			Draw(TEXT("Yellow: client mesh"), 16, 207, FLinearColor::Yellow);
+			if (bOwner) { Draw(TEXT("Magenta: before correction -> after replay"), 16, 228, FLinearColor(FColor::Magenta)); }
+		}
+
+		void DrawVideoWorld(UWorld* World, ELevelTick, float) const
+		{
+			if (Options.bTapCompare && World == Observer.World && Observer.Subject.IsValid()
+				&& (Stage == ETrialStage::Running || Stage == ETrialStage::Drain))
+			{
+				Observer.Subject->SampleObserverMesh(Forward);
+				if (Observer.Capture.IsValid())
+				{
+					Observer.Capture->Record(*Observer.Subject, TEXT("ObserverMeshSample"), 0.f, 0,
+						Observer.Subject->GetTrialMeshCenter(), Observer.Subject->GetObserverReverseCm(),
+						INDEX_NONE, Observer.Subject->GetObserverUpdateGapMs() / 1000.);
+				}
+			}
+			if (!Options.bVideo || Stage == ETrialStage::Idle || OverlayOffWorld == Owner.World.Get() || !Server.Subject.IsValid()) { return; }
+			const bool bOwner = World == Owner.World.Get();
+			const ASprintTrialCharacter* Subject = bOwner ? Owner.Subject.Get() : Observer.Subject.Get();
+			if (Subject && Subject->GetWorld() == World)
+			{
+				const auto* CorrectionOwner = (bOwner || Options.bTapCompare) ? Owner.Subject.Get() : nullptr;
+				SprintTrialVideo::DrawPositions(*Subject, *Server.Subject.Get(), CorrectionOwner);
+			}
+		}
+
+		int32 CurrentVideoCount() const
+		{
+			const auto* Subject = Options.bVideo && Stage != ETrialStage::Idle ? Owner.Subject.Get() : nullptr;
+			return Subject ? CastChecked<USprintObservedMovement>(Subject->GetCharacterMovement())->GetVideoCorrectionCount() : VideoCount;
+		}
+
 		bool PrepareBatch()
 		{
 			BatchId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+			if (Options.bTapCompare)
+			{
+				BatchDirectory = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Tasks"),
+					FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S")) + TEXT("-TapCompare-") + BatchId.Left(8)));
+				BatchReadme = FString::Printf(TEXT("# TapCompare (PIE-Dedicated)\n\nPurpose: compare one 100 ms sprint tap across four links and three movement encodings.\n")
+					TEXT("Command: %s\nCreated (UTC): %s\n\nRead plan.csv for order, attempts.csv for outcomes and comparison.csv for paired measurements. ")
+					TEXT("Each attempt contains a manifest, summary and role recordings. Retain the folder to reproduce the analysis.\n"),
+					*Command, *FDateTime::UtcNow().ToIso8601());
+				Cells.SetNum(TapPlan.Num());
+				return IFileManager::Get().MakeDirectory(*BatchDirectory, true) && SaveBatch(TEXT("Preparing"))
+					&& SprintTapReport::BeginBatch(BatchDirectory, TapPlan);
+			}
 			BatchDirectory = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Tasks"),
-				FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S")) + TEXT("-SprintMatrix-") + Options.Variant + TEXT("-") + BatchId.Left(8)));
+				FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S"))
+				+ (Options.bVideo ? TEXT("-SprintVideo-") : TEXT("-SprintMatrix-")) + Options.Variant + TEXT("-") + BatchId.Left(8)));
 			for (int32 Jitter : JitterSettings)
 			{
 				for (int32 Loss : LossSettings)
@@ -397,6 +671,11 @@ namespace
 				TEXT("batch.csv indexes planned and attempted conditions. Each condition folder contains a manifest, raw role CSVs, and a summary.\n")
 				TEXT("Keep the manifests and raw CSVs with the comparison report.\n"),
 				*Command, *FDateTime::UtcNow().ToIso8601());
+			if (Options.bVideo)
+			{
+				BatchReadme += TEXT("Video runs use the Lv_Jang Player Start and a 10-second walk, sprint, walk and stop sequence.\n")
+					TEXT("Use OwnerCorrections in each summary.csv and OwnerCorrection rows in owner/events.csv to verify the video HUD.\n");
+			}
 			if (Options.bProfile)
 			{
 				BatchReadme += TEXT("profile.utrace opens in Unreal Insights. profile_status.csv indexes extraction status.\n")
@@ -409,6 +688,11 @@ namespace
 
 		bool SaveBatch(const FString& Status) const
 		{
+			if (Options.bTapCompare)
+			{
+				return FFileHelper::SaveStringToFile(BatchReadme + TEXT("\nOutcome: ") + Status + TEXT("\n"),
+					*FPaths::Combine(BatchDirectory, TEXT("README.md")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+			}
 			FString Csv = TEXT("Cell,JitterMs,LossPerDirection,Outcome,Detail,TrialFolder\n");
 			for (int32 Index = 0; Index < Cells.Num(); ++Index)
 			{
@@ -423,12 +707,18 @@ namespace
 					FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 		}
 
-		bool StartCell()
+		bool StartCell(FString& Error)
 		{
 			bProfileSaved = false;
 			NextEdge = 0;
 			PlannedEdges.Reset();
 			TrialId = FGuid::NewGuid();
+			if (Options.bVideo)
+			{
+				VideoInputStart.Reset();
+				VideoCount = 0;
+				VideoProgress = TEXT("Preparing");
+			}
 			if (Options.bProfile) { Profile.ResetCell(TrialId); }
 			Manifest.Reset();
 			Owner.bOpened = Observer.bOpened = Server.bOpened = false;
@@ -436,15 +726,56 @@ namespace
 			{
 				FMatrixCell& Cell = Cells[CellIndex];
 				Cell.Outcome = TEXT("Running");
-				Options.Network = Cell.Name();
-				Options.Emulation = FIntVector(BaseLagMs, BaseLagMs + Cell.Jitter, Cell.Loss);
-				if (Cell.TapMs != INDEX_NONE) { PlannedEdges = SprintTrialInput::TapEdges(Cell.TapMs); }
+				if (Options.bTapCompare)
+				{
+					const auto& Plan = TapPlan[CellIndex];
+					Options.Block = Plan.Block;
+					Options.Network = Plan.Profile;
+					Options.Variant = Plan.Variant;
+					Cell.AttemptId = TrialId.ToString(EGuidFormats::Digits);
+					PlannedEdges = SprintTrialInput::TapEdges(100);
+					TapTimeline = TEXT("Owner input: press pending | release pending");
+					TapCard.Reset();
+					TapPress.Reset();
+					TapRelease.Reset();
+					VideoHeader = FString::Printf(TEXT("%s | B%d | %d/%d | %s"), *BatchId.Left(8), Options.Block,
+						CellIndex + 1, Cells.Num(), *Options.Variant);
+					const auto Link = SprintTapCompare::Network(Plan.Profile);
+					Options.Emulation = FIntVector(Link.PktLagMin, Link.PktLagMax, Link.PktLoss);
+					VideoConditions = FString::Printf(TEXT("%s | up %d-%d ms J%d loss %d%% | down %d ms loss %d%%"),
+						*Plan.Profile, Link.PktLagMin, Link.PktLagMax, Link.PktJitter, Link.PktLoss, Link.PktIncomingLagMin, Link.PktIncomingLoss);
+				}
+				else
+				{
+					Options.Network = Cell.Name();
+					Options.Emulation = FIntVector(BaseLagMs, BaseLagMs + Cell.Jitter, Cell.Loss);
+					if (Cell.TapMs != INDEX_NONE) { PlannedEdges = SprintTrialInput::TapEdges(Cell.TapMs); }
+				}
 				SaveBatch(TEXT("Running"));
-				Announce(FString::Printf(TEXT("%s %d/%d | %s"), *Options.Variant, CellIndex + 1, Cells.Num(), *Options.Network));
+				if (Options.bVideo && !Options.bTapCompare)
+				{
+					VideoHeader = FString::Printf(TEXT("%s | %d/%d"), *Options.Variant, CellIndex + 1, Cells.Num());
+					VideoConditions = FString::Printf(TEXT("Jitter %d ms | Loss %d%%"), Cell.Jitter, Cell.Loss);
+				}
+				else if (!Options.bTapCompare)
+				{
+					Announce(FString::Printf(TEXT("%s %d/%d | %s"), *Options.Variant, CellIndex + 1, Cells.Num(), *Options.Network));
+				}
 			}
 			Stage = ETrialStage::Replicating;
 			Deadline = FPlatformTime::Seconds() + 15.;
-			return PrepareOutput() && OpenRoles() && Spawn();
+			if (!PrepareOutput())
+			{
+				Error = FString::Printf(TEXT("Could not prepare trial output in %s."), *Directory);
+				return false;
+			}
+			if (!OpenRoles())
+			{
+				Error = FString::Printf(TEXT("Could not open role recordings (server=%d owner=%d observer=%d) in %s."),
+					Server.bOpened, Owner.bOpened, Observer.bOpened, *Directory);
+				return false;
+			}
+			return Spawn(Error);
 		}
 
 		bool PrepareOutput()
@@ -453,7 +784,11 @@ namespace
 			const FString Map = UWorld::RemovePIEPrefix(Server.World->GetOutermost()->GetName());
 			Directory = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Tasks"),
 				FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S")) + TEXT("-SprintPIE-") + Options.Variant + TEXT("-") + RunId.Left(8)));
-			if (!Cells.IsEmpty()) { Directory = FPaths::Combine(BatchDirectory, Options.Network); }
+			if (Options.bTapCompare)
+			{
+				Directory = FPaths::Combine(BatchDirectory, FString::Printf(TEXT("B%d"), Options.Block), Options.Network, Options.Variant, RunId);
+			}
+			else if (!Cells.IsEmpty()) { Directory = FPaths::Combine(BatchDirectory, Options.Network); }
 			Readme = FString::Printf(TEXT("# Sprint PIE trial\n\nCommand: %s\nCreated (UTC): %s\n")
 				TEXT("Purpose: compare same-move position errors in the open PIE level.\n\n")
 				TEXT("- manifest.json describes the experiment, level, and starting pose.\n")
@@ -462,10 +797,31 @@ namespace
 				TEXT("\nKeep the manifest and raw CSVs with the report.\n"),
 				*Command, *FDateTime::UtcNow().ToIso8601());
 			if (!IFileManager::Get().MakeDirectory(*Directory, true) || !SaveReadme(TEXT("Preparing"))) { return false; }
+			if (Options.bTapCompare && !SprintTapReport::Attempt(BatchDirectory, TapPlan[CellIndex], RunId, Directory, TEXT("Running"), FString()))
+			{
+				bTapOutputFailed = true;
+				return false;
+			}
 			Manifest = MakeShared<FJsonObject>();
 			Manifest->SetStringField(TEXT("RunId"), RunId);
 			Manifest->SetStringField(TEXT("Command"), Command);
-			if (!Cells.IsEmpty())
+			if (Options.bTapCompare)
+			{
+				Manifest->SetStringField(TEXT("Environment"), TEXT("PIE-Dedicated"));
+				Manifest->SetStringField(TEXT("TrialId"), RunId);
+				Manifest->SetStringField(TEXT("BatchId"), BatchId);
+				Manifest->SetStringField(TEXT("Profile"), Options.Network);
+				Manifest->SetNumberField(TEXT("ExecutionOrder"), TapPlan[CellIndex].Order);
+				Manifest->SetNumberField(TEXT("TapMs"), 100);
+				Manifest->SetNumberField(TEXT("TargetFps"), 60);
+				Manifest->SetNumberField(TEXT("LargeCorrectionCm"), SprintTapCompare::LargeCm);
+				Manifest->SetBoolField(TEXT("PacketCapture"), false);
+				Manifest->SetNumberField(TEXT("AppliedMaxFps"), GEngine->GetMaxFPS());
+				const auto* NetSettings = GetDefault<AGameNetworkManager>();
+				Manifest->SetNumberField(TEXT("MaxPositionErrorSquared"), NetSettings->MAXPOSITIONERRORSQUARED);
+				Manifest->SetNumberField(TEXT("ClientErrorUpdateRateLimit"), NetSettings->ClientErrorUpdateRateLimit);
+			}
+			else if (!Cells.IsEmpty())
 			{
 				Manifest->SetStringField(TEXT("MatrixId"), BatchId);
 				Manifest->SetNumberField(TEXT("Cell"), CellIndex + 1);
@@ -480,6 +836,11 @@ namespace
 			Manifest->SetStringField(TEXT("TrialBuild"), TrialBuild);
 			Manifest->SetStringField(TEXT("Map"), Map);
 			Manifest->SetStringField(TEXT("StartFootLocation"), StartFoot.ToString());
+			if (Options.bVideo && !Options.bTapCompare)
+			{
+				Manifest->SetStringField(TEXT("PlayerStart"), VideoStartName);
+				Manifest->SetNumberField(TEXT("VideoDurationSeconds"), SprintTrialVideo::Duration);
+			}
 			Manifest->SetNumberField(TEXT("HeadingDegrees"), Heading.Yaw);
 			Manifest->SetStringField(TEXT("Variant"), Options.Variant);
 			Manifest->SetStringField(TEXT("Network"), Options.Network);
@@ -488,7 +849,7 @@ namespace
 			Manifest->SetNumberField(TEXT("Block"), Options.Block);
 			Manifest->SetNumberField(TEXT("OwnerLagMinMs"), Options.Emulation.X);
 			Manifest->SetNumberField(TEXT("OwnerLagMaxMs"), Options.Emulation.Y);
-			Manifest->SetNumberField(TEXT("OwnerLossPercentPerDirection"), Options.Emulation.Z);
+			if (!Options.bTapCompare) { Manifest->SetNumberField(TEXT("OwnerLossPercentPerDirection"), Options.Emulation.Z); }
 			const FString Condition = FString::Printf(TEXT("%s|%s|%s|%g|%g|%s|%s|%d,%d,%d|%.3f,%.3f,%.3f|%.3f"), *Map,
 				*Options.Scenario, *Options.Network, USprintTrialPolicy::WalkSpeed, USprintTrialPolicy::RunSpeed,
 				*EngineVersion, *TrialBuild, Options.Emulation.X, Options.Emulation.Y, Options.Emulation.Z,
@@ -505,26 +866,52 @@ namespace
 
 		bool OpenRoles()
 		{
-			Server.bOpened = Server.Capture->Open(Directory, TEXT("server"), TrialId, Options.bProfile);
-			Owner.bOpened = Owner.Capture->Open(Directory, TEXT("owner"), TrialId, Options.bProfile);
-			Observer.bOpened = Observer.Capture->Open(Directory, TEXT("observer"), TrialId, Options.bProfile);
+			const bool bRecordMoves = Options.bProfile || Options.bTapCompare;
+			Server.bOpened = Server.Capture->Open(Directory, TEXT("server"), TrialId, bRecordMoves);
+			Owner.bOpened = Owner.Capture->Open(Directory, TEXT("owner"), TrialId, bRecordMoves);
+			Observer.bOpened = Observer.Capture->Open(Directory, TEXT("observer"), TrialId, bRecordMoves);
 			return Server.bOpened && Owner.bOpened && Observer.bOpened;
 		}
 
-		bool Spawn()
+		bool Spawn(FString& Error)
 		{
 			UClass* Class = Options.Variant == TEXT("SeparateRpc") ? ASprintRpcCharacter::StaticClass() : ASprintMoveDataCharacter::StaticClass();
 			if (Options.Variant == TEXT("CmcWalk")) { Class = ASprintCmcWalkCharacter::StaticClass(); }
 			if (Options.Variant == TEXT("MoveDataBit")) { Class = ASprintMoveDataBitCharacter::StaticClass(); }
 			FVector Location = StartFoot;
-			Location.Z += Class->GetDefaultObject<ASprintTrialCharacter>()->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+			const auto* Capsule = Class->GetDefaultObject<ASprintTrialCharacter>()->GetCapsuleComponent();
+			Location.Z += Capsule->GetScaledCapsuleHalfHeight();
+			// Keep the trial capsule clear of the traced floor while its first walking tick settles it.
+			if (Options.bVideo && !Options.bTapCompare) { Location.Z += UCharacterMovementComponent::MIN_FLOOR_DIST; }
 			FActorSpawnParameters Parameters;
 			Parameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding;
 			auto* Subject = Server.World->SpawnActor<ASprintTrialCharacter>(Class, Location, Heading, Parameters);
-			if (!Subject) { return false; }
+			if (!Subject)
+			{
+				TArray<FOverlapResult> Overlaps;
+				FCollisionQueryParams Query(SCENE_QUERY_STAT(SprintTrialSpawn));
+				FCollisionResponseParams Response;
+				Capsule->InitSweepCollisionParams(Query, Response);
+				Server.World->OverlapMultiByChannel(Overlaps, Location, Heading.Quaternion(), Capsule->GetCollisionObjectType(),
+					Capsule->GetCollisionShape(), Query, Response);
+				TArray<FString> Blockers;
+				for (const FOverlapResult& Overlap : Overlaps)
+				{
+					if (Overlap.bBlockingHit) { Blockers.AddUnique(GetPathNameSafe(Overlap.GetComponent())); }
+				}
+				Error = FString::Printf(TEXT("Server could not spawn %s at capsule center %s (foot %s). Blocking overlaps: %s."),
+					*Class->GetName(), *Location.ToString(), *StartFoot.ToString(),
+					Blockers.IsEmpty() ? TEXT("none found") : *FString::Join(Blockers, TEXT(", ")));
+				return false;
+			}
 			Server.Subject = Subject;
 			Subject->TrialId = TrialId;
-			if (!Subject->InitializePresentation(*Server.Original.Get())) { return false; }
+			if (!Subject->InitializePresentation(*Server.Original.Get()))
+			{
+				Error = FString::Printf(TEXT("Server spawned %s but could not copy mesh and animation from %s."),
+					*Subject->GetName(), *Server.Original->GetName());
+				return false;
+			}
 			Forward = Heading.Vector();
 			Right = FRotationMatrix(Heading).GetScaledAxis(EAxis::Y);
 			return true;
@@ -547,8 +934,22 @@ namespace
 			return nullptr;
 		}
 
-		void ApplyTrialNetwork()
+		bool ApplyTrialNetwork()
 		{
+			if (Options.bTapCompare)
+			{
+				const auto OwnerLink = SprintTapCompare::Network(Options.Network);
+				bool bMatches = true;
+				for (const auto* Role : {&Owner, &Server, &Observer})
+				{
+					auto Actual = MakeShared<FJsonObject>();
+					bMatches &= SprintTapCompare::ApplyNetwork(*Role->Driver, Role == &Owner ? OwnerLink : FPacketSimulationSettings(), *Actual);
+					const TCHAR* Key = Role == &Owner ? TEXT("OwnerLink") : Role == &Server ? TEXT("ServerLink") : TEXT("ObserverLink");
+					Manifest->SetObjectField(Key, Actual);
+				}
+				bNetworkChanged = true;
+				return bMatches;
+			}
 			FPacketSimulationSettings Impaired;
 			Impaired.PktLagMin = Impaired.PktIncomingLagMin = Options.Emulation.X;
 			Impaired.PktLagMax = Impaired.PktIncomingLagMax = Options.Emulation.Y;
@@ -558,11 +959,23 @@ namespace
 				Impaired = SprintTrialInput::OwnerEmulation(Cells[CellIndex].Jitter, Cells[CellIndex].Loss);
 			}
 			SetNetwork(Impaired);
+			if (Options.bVideo)
+			{
+				const auto& Applied = Owner.Driver->PacketSimulationSettings;
+				Manifest->SetNumberField(TEXT("OwnerLagMinMs"), Applied.PktLagMin);
+				Manifest->SetNumberField(TEXT("OwnerLagMaxMs"), Applied.PktLagMax);
+				Manifest->SetNumberField(TEXT("PktJitterMs"), Applied.PktJitter);
+				Manifest->SetNumberField(TEXT("IncomingFixedLagMs"), Applied.PktIncomingLagMin);
+				Manifest->SetNumberField(TEXT("OwnerIncomingLagMaxMs"), Applied.PktIncomingLagMax);
+				Manifest->SetNumberField(TEXT("OwnerLossPercentPerDirection"), Applied.PktLoss);
+				Manifest->SetNumberField(TEXT("OwnerIncomingLossPercent"), Applied.PktIncomingLoss);
+			}
+			return true;
 		}
 
 		void OnPIEEnded(bool bSimulating)
 		{
-			if (Stage != ETrialStage::Idle) { Stop(TEXT("PIE ended before the trial completed.")); }
+			if (Stage != ETrialStage::Idle) { Stop(TEXT("PIE ended before the trial completed."), true); }
 		}
 
 		bool Tick(float DeltaSeconds)
@@ -579,7 +992,12 @@ namespace
 			if (Stage == ETrialStage::NextCell)
 			{
 				if (Now < Deadline) { return true; }
-				if (!StartCell()) { return EndTick(false, TEXT("Could not open recordings or spawn at the starting position.")); }
+				FString Error;
+				if (!StartCell(Error))
+				{
+					if (Options.bTapCompare) { Stop(Error); return false; }
+					return EndTick(false, Error);
+				}
 				return true;
 			}
 			if (Stage == ETrialStage::CellFailed) { return EndTick(false, PendingFailure); }
@@ -614,13 +1032,27 @@ namespace
 				if (bLocalReady && Remote && Remote->GetLocalRole() == ROLE_SimulatedProxy
 					&& ServerController->AcknowledgedPawn == Server.Subject.Get()
 					&& Local->GetCharacterMovement()->IsMovingOnGround() && Server.Subject->GetCharacterMovement()->IsMovingOnGround()
+					&& (!Options.bTapCompare || (Local->GetVelocity().IsNearlyZero(1.f) && Server.Subject->GetVelocity().IsNearlyZero(1.f)))
 					&& LocalTime > 0.f && ServerTime > 0.f)
 				{
 					OwnerController->SetViewTarget(Owner.Subject.Get());
 					if (Cells.IsEmpty()) { ObserverController->SetViewTarget(Observer.Subject.Get()); }
-					ApplyTrialNetwork();
+					if (Options.bVideo)
+					{
+						FString Error;
+						if (Options.bTapCompare && !SprintTapCompare::IsCourseClear(*Server.Subject, Forward, Error)) { Stop(Error); return false; }
+						if (!VideoCamera.IsValid())
+						{
+							VideoCamera = SprintTrialVideo::PlaceCamera(*ObserverController.Get(), *Remote, Forward, Error, Options.bTapCompare);
+							if (!VideoCamera.IsValid()) { Stop(Error); return false; }
+						}
+						ObserverController->SetViewTarget(VideoCamera.Get());
+						Manifest->SetStringField(TEXT("ObserverCameraLocation"), VideoCamera->GetActorLocation().ToString());
+						Manifest->SetStringField(TEXT("ObserverCameraRotation"), VideoCamera->GetActorRotation().ToString());
+					}
+					if (!ApplyTrialNetwork()) { return EndTick(false, TEXT("Link settings readback differs from the plan.")); }
 					Stage = ETrialStage::Warmup;
-					Deadline = Now + 1.;
+					Deadline = Now + (Options.bTapCompare ? SprintTapCompare::WarmupSeconds : 1.);
 				}
 				else if (Now >= Deadline)
 				{
@@ -640,7 +1072,7 @@ namespace
 					{
 						return EndTick(false, TEXT("A PIE replica disappeared before capture."));
 					}
-					Role->Capture->Start();
+					if (!Options.bVideo) { Role->Capture->Start(); }
 				}
 				OwnerNetStart = NetworkTotals(ServerController.Get());
 				ObserverNetStart = NetworkTotals(OtherServerController.Get());
@@ -654,6 +1086,7 @@ namespace
 			}
 			else if (Stage == ETrialStage::Drain && Now >= Deadline)
 			{
+				if (Options.bTapCompare) { return EndTick(true, FString()); }
 				if (!PlannedEdges.IsEmpty())
 				{
 					if (!bProfileSaved)
@@ -686,14 +1119,13 @@ namespace
 			const double RealNow = Options.bProfile ? FPlatformTime::Seconds() : 0.;
 			if (Stage == ETrialStage::Drain)
 			{
+				if (Options.bTapCompare && VideoInputStart.IsSet())
+				{
+					VideoProgress = FString::Printf(TEXT("Tail | %.1f / %.0f s"), FPlatformTime::Seconds() - VideoInputStart.GetValue(),
+						SprintTapCompare::TotalSeconds);
+				}
 				if (Options.bProfile && !bProfileSaved) { Profile.RecordFrame(4, RealNow, DeltaTime); }
 				return;
-			}
-			const int32 Phase = FMath::Min(4, FMath::FloorToInt(Elapsed / 2.f));
-			if (Options.bProfile)
-			{
-				if (PreviousPhase != Phase) { Profile.MarkPhase(Phase, RealNow); }
-				Profile.RecordFrame(Phase, RealNow, DeltaTime);
 			}
 			auto* Subject = Owner.Subject.Get();
 			if (!Subject || !Owner.Capture.IsValid() || !OwnerController.IsValid() || OwnerController->GetPawn() != Subject)
@@ -701,15 +1133,54 @@ namespace
 				FailCell(TEXT("Owner lost possession of the trial character."));
 				return;
 			}
+			if (Options.bVideo)
+			{
+				const double Now = FPlatformTime::Seconds();
+				if (!VideoInputStart.IsSet())
+				{
+					if (!Server.Capture.IsValid() || !Observer.Capture.IsValid())
+					{
+						FailCell(TEXT("A video capture participant disappeared."));
+						return;
+					}
+					VideoInputStart = Now;
+					for (const FParticipant* Role : {&Server, &Owner, &Observer})
+					{
+						if (Options.bTapCompare)
+						{
+							Role->Capture->EnableTapFrames(*Role->Subject);
+							Role->Capture->EnablePreventionDiagnostics();
+						}
+						Role->Capture->Start();
+					}
+					CastChecked<USprintObservedMovement>(Subject->GetCharacterMovement())->BeginVideoMeasurement(
+						Now, Now + (Options.bTapCompare ? SprintTapCompare::MainSeconds : SprintTrialVideo::Duration), Options.bTapCompare);
+					Manifest->SetNumberField(TEXT("OwnerInputStartPlatformSeconds"), Now);
+					if (Options.bTapCompare)
+					{
+						Manifest->SetNumberField(TEXT("PrimaryWindowStart"), Now);
+						Manifest->SetNumberField(TEXT("PrimaryWindowEnd"), Now + SprintTapCompare::MainSeconds);
+						Manifest->SetNumberField(TEXT("TailWindowEnd"), Now + SprintTapCompare::TotalSeconds);
+					}
+				}
+				Elapsed = Now - VideoInputStart.GetValue();
+			}
+			const int32 Phase = Options.bVideo && !Options.bTapCompare ? SprintTrialVideo::PhaseAt(Elapsed) : FMath::Min(4, FMath::FloorToInt(Elapsed / 2.f));
+			if (Options.bProfile)
+			{
+				if (PreviousPhase != Phase) { Profile.MarkPhase(Phase, RealNow); }
+				Profile.RecordFrame(Phase, RealNow, DeltaTime);
+			}
 			const float MoveTime = Subject->GetCharacterMovement()->GetPredictionData_Client_Character()->CurrentTimeStamp;
 			if (MoveTime < LastMoveTime) { ++Epoch; }
 			LastMoveTime = MoveTime;
-			if (Elapsed >= 8.f)
+			if (Elapsed >= (Options.bTapCompare ? SprintTapCompare::MainSeconds : Options.bVideo ? SprintTrialVideo::Duration : 8.f))
 			{
+				if (Options.bVideo) { VideoProgress = TEXT("Saving condition"); }
 				Subject->TrialPhase = INDEX_NONE;
 				if (auto* Policy = Subject->GetSprintPolicy()) { Policy->Request(false); }
 				Stage = ETrialStage::Drain;
-				Deadline = FPlatformTime::Seconds() + 1.;
+				Deadline = Options.bTapCompare ? VideoInputStart.GetValue() + SprintTapCompare::TotalSeconds : FPlatformTime::Seconds() + 1.;
 				return;
 			}
 			if (DeltaTime > .125f)
@@ -749,16 +1220,36 @@ namespace
 			{
 				Owner.Capture->Record(*Subject, TEXT("Input"), MoveTime, Epoch, FVector::ZeroVector, bRun ? 1. : 0., Phase);
 			}
+			if (Options.bTapCompare && bTransition)
+			{
+				(bRun ? TapPress : TapRelease) = Elapsed;
+				TapTimeline = FString::Printf(TEXT("Owner input | press %s | release %s"),
+					TapPress.IsSet() ? *FString::Printf(TEXT("%.3f s"), TapPress.GetValue()) : TEXT("--"),
+					TapRelease.IsSet() ? *FString::Printf(TEXT("%.3f s"), TapRelease.GetValue()) : TEXT("--"));
+			}
 			if (Phase != 3)
 			{
 				Subject->AddMovementInput(Options.Scenario == TEXT("Turn90") && Elapsed >= 3.f ? Right : Forward);
 			}
-			const TCHAR* Step = Phase == 3 ? TEXT("Stop") : bRun ? TEXT("Sprint") : TEXT("Walk");
-			GEngine->AddOnScreenDebugMessage(0x53505254, .5f, FColor::Cyan,
-				FString::Printf(TEXT("Sprint %s | %s | %s | %.1f / 8 s | owner %.0f cm/s"), *Options.Variant, *Options.Network, Step,
-					Elapsed, Subject->GetVelocity().Size2D()));
+			if (Options.bTapCompare)
+			{
+				const TCHAR* Step = Phase == 3 ? TEXT("Stop") : bRun ? TEXT("Sprint") : TEXT("Walk");
+				VideoProgress = FString::Printf(TEXT("%s | %.2f / %.0f s"), Step, Elapsed, SprintTapCompare::MainSeconds);
+			}
+			else if (Options.bVideo)
+			{
+				VideoProgress = FString::Printf(TEXT("Input: %s | %.1f / %.0f s"), SprintTrialVideo::PhaseName(Phase),
+					Elapsed, SprintTrialVideo::Duration);
+			}
+			else
+			{
+				const TCHAR* Step = Phase == 3 ? TEXT("Stop") : bRun ? TEXT("Sprint") : TEXT("Walk");
+				GEngine->AddOnScreenDebugMessage(0x53505254, .5f, FColor::Cyan,
+					FString::Printf(TEXT("Sprint %s | %s | %s | %.1f / 8 s | owner %.0f cm/s"), *Options.Variant, *Options.Network, Step,
+						Elapsed, Subject->GetVelocity().Size2D()));
+				Elapsed += DeltaTime;
+			}
 			PreviousPhase = Phase;
-			Elapsed += DeltaTime;
 		}
 
 		void FailCell(const FString& Message)
@@ -770,13 +1261,18 @@ namespace
 		bool EndTick(bool bSuccess, const FString& Message)
 		{
 			FinishCell(bSuccess, Message);
+			if (bTapOutputFailed)
+			{
+				CloseBatch(TEXT("TapCompare output could not be written."));
+				return false;
+			}
 			if (!Cells.IsEmpty() && CellIndex + 1 < Cells.Num())
 			{
 				SetNetwork(FPacketSimulationSettings());
 				ReleaseSubject();
 				++CellIndex;
 				Stage = ETrialStage::NextCell;
-				Deadline = FPlatformTime::Seconds() + .5;
+				Deadline = FPlatformTime::Seconds() + (Options.bTapCompare ? 3. : .5);
 				return true;
 			}
 			CloseBatch(Cells.IsEmpty() ? FString() : TEXT("All conditions attempted."));
@@ -809,8 +1305,14 @@ namespace
 			return bFilesComplete ? FString() : TEXT("Could not finish writing the role recordings.");
 		}
 
-		void FinishCell(bool bSuccess, FString Message)
+		void FinishCell(bool bSuccess, FString Message, bool bCancelled = false)
 		{
+			bool bTapReportAttempted = false;
+			if (Options.bVideo)
+			{
+				VideoCount = CurrentVideoCount();
+				if (Manifest && (!Options.bTapCompare || VideoInputStart.IsSet())) { Manifest->SetNumberField(TEXT("VideoOwnerCorrections"), VideoCount); }
+			}
 			if (Options.bProfile && Manifest && !bProfileSaved && !Profile.SaveCell(Directory, FPlatformTime::Seconds(), *Manifest) && bSuccess)
 			{
 				bSuccess = false;
@@ -819,7 +1321,18 @@ namespace
 			if (bSuccess)
 			{
 				Message = SaveRaw();
-				bSuccess = Message.IsEmpty() && SprintTrialReport::WriteSummary(Directory, *Manifest, Message);
+				if (Options.bTapCompare && Message.IsEmpty() && !SaveManifest(TEXT("Analyzing")))
+				{
+					Message = TEXT("Could not persist the measurement window before generating diagnostics.");
+					bTapOutputFailed = true;
+				}
+				if (Message.IsEmpty())
+				{
+					bTapReportAttempted = Options.bTapCompare;
+					bSuccess = Options.bTapCompare ? SprintTapReport::FinishCell(Directory, *Manifest, Message)
+						: SprintTrialReport::WriteSummary(Directory, *Manifest, Message);
+				}
+				else { bSuccess = false; }
 			}
 			if (!bSuccess)
 			{
@@ -827,9 +1340,11 @@ namespace
 				{
 					if (Role->bOpened && Role->Capture.IsValid()) { Role->Capture->Fail(Message); }
 				}
-				if (Manifest) { SprintTrialReport::WriteFailure(Directory, *Manifest, Message); }
+				if (Manifest && !bTapReportAttempted) { SprintTrialReport::WriteFailure(Directory, *Manifest, Message); }
 			}
-			const FString Outcome = bSuccess ? TEXT("Completed") : TEXT("Failed");
+			FString Outcome = bSuccess ? TEXT("Completed") : TEXT("Failed");
+			if (bCancelled && Options.bTapCompare) { Outcome = TEXT("Cancelled"); }
+			if (Options.bVideo) { VideoProgress = Outcome; }
 			if (Manifest)
 			{
 				Manifest->SetStringField(TEXT("FinishedUtc"), FDateTime::UtcNow().ToIso8601());
@@ -838,21 +1353,43 @@ namespace
 				{
 					Manifest->SetStringField(TEXT("MovementClass"), Server.Subject->GetCharacterMovement()->GetClass()->GetName());
 				}
-				SaveManifest(Outcome);
-				SaveReadme(Outcome + TEXT(" - ") + Message);
-				Announce(FString::Printf(TEXT("%s | %s\nResults: %s"), *Outcome, *Message, *Directory));
+				const bool bSavedManifest = SaveManifest(Outcome);
+				const bool bSavedReadme = SaveReadme(Outcome + TEXT(" - ") + Message);
+				if (Options.bTapCompare && (!bSavedManifest || !bSavedReadme))
+				{
+					bTapOutputFailed = true;
+					Outcome = TEXT("Failed");
+					Message = TEXT("Could not persist the final attempt manifest or README.");
+				}
+				if (Options.bVideo)
+				{
+					UE_LOG(LogSprintTrialConsole, Display, TEXT("%s | %s | Results: %s"), *Outcome, *Message, *Directory);
+					if (!bSuccess) { Announce(Message); }
+				}
+				else { Announce(FString::Printf(TEXT("%s | %s\nResults: %s"), *Outcome, *Message, *Directory)); }
+			}
+			if (Options.bTapCompare)
+			{
+				TapCard = Message;
+				VideoProgress = Outcome;
+				if (!SprintTapReport::Attempt(BatchDirectory, TapPlan[CellIndex], Cells[CellIndex].AttemptId,
+					Directory, Outcome, Message))
+				{
+					bTapOutputFailed = true;
+					Announce(TEXT("Could not write the TapCompare attempt index or paired comparison."));
+				}
 			}
 			if (!Cells.IsEmpty())
 			{
 				Cells[CellIndex].Outcome = Outcome;
 				Cells[CellIndex].Detail = Message;
-				SaveBatch(TEXT("Running"));
+				if (!SaveBatch(TEXT("Running")) && Options.bTapCompare) { bTapOutputFailed = true; }
 			}
 		}
 
-		void Stop(const FString& Reason)
+		void Stop(const FString& Reason, bool bCancelled = false)
 		{
-			if (Stage != ETrialStage::NextCell) { FinishCell(false, Reason); }
+			if (Stage != ETrialStage::NextCell) { FinishCell(false, Reason, bCancelled); }
 			CloseBatch(Reason);
 		}
 
@@ -865,12 +1402,21 @@ namespace
 			FEditorDelegates::PrePIEEnded.Remove(PIEEnded);
 			PIEEnded.Reset();
 			RestorePIE();
+			if (PreviousTapMaxFps.IsSet())
+			{
+				GEngine->SetMaxFPS(PreviousTapMaxFps.GetValue());
+				PreviousTapMaxFps.Reset();
+			}
 			if (Options.bProfile) { Profile.Stop(); }
 			if (!Cells.IsEmpty())
 			{
 				int32 Completed = 0;
 				for (const FMatrixCell& Cell : Cells) { Completed += Cell.Outcome == TEXT("Completed"); }
 				const FString Summary = FString::Printf(TEXT("%s %d/%d recorded. Results: %s"), *Status, Completed, Cells.Num(), *BatchDirectory);
+				if (Options.bVideo)
+				{
+					VideoProgress = FString::Printf(TEXT("%s | Batch: %d/%d completed"), *VideoProgress, Completed, Cells.Num());
+				}
 				if (!SaveBatch(Summary)) { Announce(TEXT("Could not finish writing the matrix index.")); }
 				Announce(Summary);
 				if (Options.bProfile)
@@ -911,6 +1457,7 @@ namespace
 			{
 				if (bNetworkChanged && Role->Driver.IsValid()) { Role->Driver->SetPacketSimulationSettings(Role->NetworkBefore); }
 				Role->RestoreOriginal();
+				Role->ObserverAvatar.RestoreOriginal();
 			}
 			bNetworkChanged = false;
 			if (ServerController.IsValid() && Server.Original.IsValid() && bTookPossession &&
@@ -928,6 +1475,15 @@ namespace
 			{
 				ObserverController->SetViewTarget(Observer.OriginalView.Get());
 			}
+			if (ACameraActor* FixedCamera = VideoCamera.Get())
+			{
+				if (ObserverController.IsValid() && ObserverController->GetViewTarget() == FixedCamera)
+				{
+					ObserverController->SetViewTarget(Observer.OriginalView.IsValid() ? Observer.OriginalView.Get() : ObserverController->GetPawn());
+				}
+				FixedCamera->Destroy();
+			}
+			VideoCamera.Reset();
 			ReleaseSubject();
 		}
 
@@ -949,6 +1505,10 @@ namespace
 		FOptions Options;
 		FSprintTrialProfile Profile;
 		TArray<FMatrixCell> Cells;
+		TArray<SprintTapCompare::FCell> TapPlan;
+		TOptional<float> PreviousTapMaxFps, TapPress, TapRelease;
+		bool bTapOutputFailed = false;
+		FString TapCard, TapTimeline;
 		int32 CellIndex = 0;
 		FString BatchId, BatchDirectory, BatchReadme, Command, PendingFailure;
 		FMinimalViewInfo Camera;
@@ -966,6 +1526,13 @@ namespace
 		FString Directory, Readme;
 		FTSTicker::FDelegateHandle Ticker;
 		FDelegateHandle PreTick, PIEEnded;
+		FDelegateHandle VideoHud, VideoWorldTick, VideoPIEEnded;
+		TWeakObjectPtr<ACameraActor> VideoCamera;
+		TWeakObjectPtr<APlayerController> VideoOwner, VideoObserver;
+		TWeakObjectPtr<UWorld> OverlayOffWorld;
+		TOptional<double> VideoInputStart;
+		FString VideoHeader, VideoConditions, VideoProgress, VideoStartName;
+		int32 VideoCount = 0;
 		double Deadline = 0., NetworkStart = 0.;
 		float Elapsed = 0.f, LastMoveTime = -1.f, TapStart = 0.f;
 		int32 Epoch = 0, PreviousPhase = INDEX_NONE;
@@ -977,6 +1544,12 @@ namespace
 	};
 
 	FTrialLauncher Launcher;
+	FAutoConsoleCommandWithWorldAndArgs TapCompareCommand(TEXT("SprintTrial.TapCompare"), TEXT("SprintTrial.TapCompare [1|6]"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateRaw(&Launcher, &FTrialLauncher::RunTapCompare));
+	FAutoConsoleCommandWithWorldAndArgs VideoCommand(TEXT("SprintTrial.Video"), VideoUsage,
+		FConsoleCommandWithWorldAndArgsDelegate::CreateRaw(&Launcher, &FTrialLauncher::RunVideo));
+	FAutoConsoleCommandWithWorldAndArgs VideoOverlayCommand(TEXT("SprintTrial.VideoOverlay"), TEXT("SprintTrial.VideoOverlay on | off"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateRaw(&Launcher, &FTrialLauncher::ToggleVideoOverlay));
 	FAutoConsoleCommandWithWorldAndArgs RunCommand(TEXT("SprintTrial.Run"), Usage,
 		FConsoleCommandWithWorldAndArgsDelegate::CreateRaw(&Launcher, &FTrialLauncher::Run));
 	FAutoConsoleCommandWithWorldAndArgs RpcCommand(TEXT("SprintTrial.SeparateRpc"), TEXT("SprintTrial.SeparateRpc [Block] [Profile [Toggle|Hold|Tap|TapSweep]]"),

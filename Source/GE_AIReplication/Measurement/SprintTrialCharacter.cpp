@@ -7,6 +7,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/NetConnection.h"
+#include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Serialization/BitWriter.h"
@@ -313,11 +314,26 @@ void ASprintTrialCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& View)
 	View.FOV = 65.f;
 }
 
+FVector ASprintTrialCharacter::GetTrialMeshCenter() const
+{
+	return GetMesh()->GetComponentLocation() - GetCapsuleComponent()->GetComponentTransform().TransformVector(GetBaseTranslationOffset());
+}
+
+void ASprintTrialCharacter::SampleObserverMesh(const FVector& Forward)
+{
+	const FVector Center = GetTrialMeshCenter();
+	ObserverReverseCm = LastObserverMesh.IsSet() ? FMath::Max(0., FVector::DotProduct(LastObserverMesh.GetValue() - Center, Forward)) : 0.;
+	LastObserverMesh = Center;
+}
+
 void ASprintTrialCharacter::OnRep_ReplicatedMovement()
 {
 	Super::OnRep_ReplicatedMovement();
 	if (GetLocalRole() == ROLE_SimulatedProxy)
 	{
+		const double Now = FPlatformTime::Seconds();
+		if (LastObserverUpdate > 0.) { ObserverUpdateGapMs = 1000. * (Now - LastObserverUpdate); }
+		LastObserverUpdate = Now;
 		if (USprintTrialCapture* Capture = USprintTrialCapture::Find(GetWorld()))
 		{
 			Capture->Record(*this, TEXT("RemoteMovement"));
@@ -458,6 +474,18 @@ void USprintObservedMovement::ReplicateMoveToServer(float DeltaTime, const FVect
 	}
 }
 
+void USprintObservedMovement::HandleImpact(const FHitResult& Hit, float TimeSlice, const FVector& MoveDelta)
+{
+	if (Hit.bBlockingHit)
+	{
+		if (auto* Capture = ActiveProfile(CharacterOwner); Capture && Capture->HasPreventionDiagnostics())
+		{
+			Capture->Record(*CastChecked<ASprintTrialCharacter>(CharacterOwner), TEXT("BlockingImpact"));
+		}
+	}
+	Super::HandleImpact(Hit, TimeSlice, MoveDelta);
+}
+
 void USprintObservedMovement::PerformMovement(float DeltaTime)
 {
 	LastAppliedCap = GetMaxSpeed();
@@ -558,6 +586,16 @@ bool USprintObservedMovement::ServerCheckClientError(float TimeStamp, float Delt
 	return bError;
 }
 
+void USprintObservedMovement::BeginVideoMeasurement(double Start, double End, bool bInTapCompare)
+{
+	VideoMeasurement.Emplace(Start, End);
+	bTapCompareMeasurement = bInTapCompare;
+	VideoCorrectionCount = 0;
+	PendingVideoReceipts = 0;
+	VideoCorrections.Reset();
+	BeforeCorrection.Reset();
+}
+
 void USprintObservedMovement::OnClientCorrectionReceived(FNetworkPredictionData_Client_Character& ClientData, float TimeStamp,
 	FVector NewLocation, FVector NewVelocity, FMovementBaseInterfaceData* Base, FName BoneName,
 	bool bHasBase, bool bBaseRelative, uint8 ServerMode, FVector ServerGravityDirection)
@@ -568,9 +606,26 @@ void USprintObservedMovement::OnClientCorrectionReceived(FNetworkPredictionData_
 	{
 		if (USprintTrialCapture* Capture = USprintTrialCapture::Find(GetWorld()); Capture && Capture->IsRecording())
 		{
+			double VideoElapsed = 0.;
+			if (VideoMeasurement.IsSet())
+			{
+				const double Receipt = FPlatformTime::Seconds();
+				if (Receipt < VideoMeasurement->X || (Receipt >= VideoMeasurement->Y && !bTapCompareMeasurement)) { return; }
+				VideoElapsed = Receipt - VideoMeasurement->X;
+				if (Receipt < VideoMeasurement->Y) { ++VideoCorrectionCount; }
+				if (bTapCompareMeasurement)
+				{
+					// CMC has resolved the target to local world space but has not yet moved the capsule.
+					const FVector Origin(GetWorld()->OriginLocation);
+					VideoCorrections.RemoveAll([Receipt](const FVideoCorrection& Line) { return Line.ExpiresAt <= Receipt; });
+					VideoCorrections.Add({Character->GetCapsuleComponent()->GetComponentLocation() + Origin,
+						NewLocation + Origin, Receipt + 2., 1});
+				}
+				else { ++PendingVideoReceipts; }
+			}
 			CorrectionTimestamp = TimeStamp;
 			CorrectionEpoch = OwnerEpoch - (ClientData.LastAckedMove.IsValid() && ClientData.LastAckedMove->bOldTimeStampBeforeReset ? 1 : 0);
-			Capture->Record(*Character, TEXT("OwnerCorrection"), TimeStamp, CorrectionEpoch, NewLocation);
+			Capture->Record(*Character, TEXT("OwnerCorrection"), TimeStamp, CorrectionEpoch, NewLocation, VideoElapsed);
 			if (Capture->IsProfiling(*Character))
 			{
 				const double Now = FPlatformTime::Seconds();
@@ -578,7 +633,7 @@ void USprintObservedMovement::OnClientCorrectionReceived(FNetworkPredictionData_
 			}
 			if (!BeforeCorrection.IsSet())
 			{
-				BeforeCorrection = Character->GetActorLocation();
+				BeforeCorrection = Character->GetCapsuleComponent()->GetComponentLocation();
 			}
 		}
 	}
@@ -608,6 +663,15 @@ bool USprintObservedMovement::ClientUpdatePositionAfterServerUpdate()
 	{
 		if (const auto* Character = Cast<ASprintTrialCharacter>(CharacterOwner))
 		{
+			if (PendingVideoReceipts > 0)
+			{
+				const double Now = FPlatformTime::Seconds();
+				VideoCorrections.RemoveAll([Now](const FVideoCorrection& Line) { return Line.ExpiresAt <= Now; });
+				const FVector Origin(GetWorld()->OriginLocation);
+				VideoCorrections.Add({BeforeCorrection.GetValue() + Origin, Character->GetCapsuleComponent()->GetComponentLocation() + Origin,
+					Now + 1., PendingVideoReceipts});
+				PendingVideoReceipts = 0;
+			}
 			if (USprintTrialCapture* Capture = USprintTrialCapture::Find(GetWorld()))
 			{
 				Capture->Record(*Character, bReplayed ? TEXT("OwnerReplay") : TEXT("OwnerReconciled"),

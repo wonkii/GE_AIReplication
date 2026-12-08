@@ -1,4 +1,5 @@
 #include "SprintTrialReport.h"
+#include "SprintTapReport.h"
 
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -106,6 +107,7 @@ namespace
 	{
 		TArray<FString> Fields;
 		TArray<FString> Values;
+		FSummary() = default;
 
 		void Add(const TCHAR* Field, const FString& Value)
 		{
@@ -145,6 +147,7 @@ namespace
 	{
 		const FTrialEvent* Press;
 		const FTrialEvent* Release = nullptr;
+		const FTrialEvent* LastSprint = nullptr;
 		double Distance = 0.;
 		int32 Moves = 0;
 	};
@@ -163,11 +166,13 @@ namespace
 		for (const auto& Event : Events)
 		{
 			if (Event.Name != Name) { continue; }
+			if (bActive && Windows.Last().Press->Epoch != Event.Epoch) { bActive = false; }
 			const bool bSprint = bOwner ? (Event.Intent >= 0 ? Event.Intent != 0 : Event.Value != 0.)
 				: FMath::IsNearlyEqual(Event.Cap(), double(USprintTrialPolicy::RunSpeed));
 			if (bSprint && !bActive) { Windows.Add({&Event}); }
 			if (bSprint)
 			{
+				Windows.Last().LastSprint = &Event;
 				++Windows.Last().Moves;
 				if (!bOwner) { Windows.Last().Distance += Event.Value; }
 			}
@@ -175,6 +180,14 @@ namespace
 			bActive = bSprint;
 		}
 		return Windows;
+	}
+
+	double WindowOverlap(const FAppliedWindow& A, const FAppliedWindow& B)
+	{
+		if (A.Press->Epoch != B.Press->Epoch) { return 0.; }
+		const double EndA = A.Release ? A.Release->Begin() : A.LastSprint->End();
+		const double EndB = B.Release ? B.Release->Begin() : B.LastSprint->End();
+		return FMath::Max(0., FMath::Min(EndA, EndB) - FMath::Max(A.Press->Begin(), B.Press->Begin()));
 	}
 
 	const FTrialEvent* FindSerial(const TArray<FTrialEvent>& Rows, const TCHAR* Name, int32 Serial)
@@ -196,7 +209,7 @@ namespace
 		{
 			if (Event.Name == TEXT("PlannedInput")) { Planned.Add(&Event); }
 		}
-		int32 NextActual = 0, NextWanted = 0;
+		int32 NextWanted = 0;
 		const int32 NumTaps = Planned.IsEmpty() ? Wanted.Num() : Planned.Num() / 2;
 		for (int32 Index = 0; Index < NumTaps; ++Index)
 		{
@@ -215,21 +228,26 @@ namespace
 			const FAppliedWindow* Matched = nullptr;
 			int32 Overlapping = 0;
 			bool bMerged = false;
-			for (int32 Candidate = NextActual; Start && Actual.IsValidIndex(Candidate); ++Candidate)
+			double BestOverlap = 0.;
+			if (Expected)
 			{
-				const auto& Window = Actual[Candidate];
-				if (Window.Press->Epoch < Start->Epoch || (Window.Release && Window.Release->Epoch == Start->Epoch
-					&& Window.Release->Begin() <= Start->Begin())) { continue; }
-				if (Window.Press->Epoch != Start->Epoch || (Following && Following->Epoch == Start->Epoch
-					&& Window.Press->Begin() >= Following->Begin())) { break; }
-				if (!Matched)
+				for (const auto& Window : Actual)
 				{
-					Matched = &Window;
-					NextActual = Candidate + 1;
+					if (Window.Press->Epoch != Start->Epoch) { continue; }
+					const double Overlap = WindowOverlap(*Expected, Window);
+					if (Overlap > UE_SMALL_NUMBER)
+					{
+						++Overlapping;
+						if (Overlap > BestOverlap) { BestOverlap = Overlap; Matched = &Window; }
+						bMerged |= Wanted.ContainsByPredicate([&](const FAppliedWindow& Other)
+							{ return &Other != Expected && WindowOverlap(Other, Window) > UE_SMALL_NUMBER; });
+					}
+					else if (!Matched && End && Window.Press->Begin() >= End->Begin()
+						&& (!Following || Following->Epoch != Start->Epoch || Window.Press->Begin() < Following->Begin()))
+					{
+						Matched = &Window;
+					}
 				}
-				if (End && Window.Press->Begin() < End->Begin()) { ++Overlapping; NextActual = Candidate + 1; }
-				bMerged |= Following && Following->Epoch == Start->Epoch &&
-					(!Window.Release || (Window.Release->Epoch == Start->Epoch && Window.Release->Begin() > Following->Begin()));
 			}
 			const auto* ActualStart = Matched ? Matched->Press : nullptr;
 			const auto* ActualEnd = Matched ? Matched->Release : nullptr;
@@ -238,7 +256,7 @@ namespace
 			const bool bOwnerComplete = Start && End && End->Epoch == Start->Epoch;
 			const bool bServerComplete = ActualStart && ActualEnd && ActualStart->Epoch == ActualEnd->Epoch;
 			const TCHAR* Outcome = !Start ? TEXT("NoSavedPress") : !ActualStart ? TEXT("NoServerSprint") :
-				!ActualEnd ? TEXT("ReleaseUnobserved") : bMerged ? TEXT("Merged") : Overlapping > 1 ? TEXT("Split") :
+				bMerged ? TEXT("Merged") : !ActualEnd ? TEXT("ReleaseUnobserved") : Overlapping > 1 ? TEXT("Split") :
 				Overlapping == 0 ? TEXT("Delayed") : TEXT("Overlap");
 			const int32 PressIndex = Start && bNew ? Owner.FindLastByPredicate([&](const auto& Event)
 				{ return Event.Name == TEXT("SprintRpcSent") && Event.Intent == 1 && Event.RawRow < Start->RawRow; }) : INDEX_NONE;
@@ -311,18 +329,30 @@ namespace
 	}
 }
 
-bool SprintTrialReport::WriteDiagnostics(const FString& Source, const FString& Output)
+bool SprintTrialReport::WriteDiagnostics(const FString& Source, const FString& Output, const FJsonObject* LiveManifest)
 {
 	const auto Owner = LoadEvents(FPaths::Combine(Source, TEXT("owner/events.csv")));
 	const auto Server = LoadEvents(FPaths::Combine(Source, TEXT("server/events.csv")));
 	double CostStart = -1., CostEnd = -1.;
 	FString Text;
-	TSharedPtr<FJsonObject> Manifest;
-	if (FFileHelper::LoadFileToString(Text, *FPaths::Combine(Source, TEXT("manifest.json")))
-		&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Manifest) && Manifest)
+	TSharedPtr<FJsonObject> SavedManifest;
+	if (!LiveManifest && FFileHelper::LoadFileToString(Text, *FPaths::Combine(Source, TEXT("manifest.json")))
+		&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), SavedManifest))
+	{
+		LiveManifest = SavedManifest.Get();
+	}
+	bool bTapWindow = false;
+	if (LiveManifest)
 	{
 		const TArray<TSharedPtr<FJsonValue>>* Times = nullptr;
-		if (Manifest->TryGetArrayField(TEXT("ProfileWindows"), Times) && Times->Num() >= 2)
+		FString Scenario;
+		if (LiveManifest->TryGetStringField(TEXT("Scenario"), Scenario) && Scenario == TEXT("TapCompare")
+			&& LiveManifest->TryGetNumberField(TEXT("OwnerInputStartPlatformSeconds"), CostStart))
+		{
+			bTapWindow = true;
+			CostEnd = CostStart + SprintTapCompare::MainSeconds;
+		}
+		else if (LiveManifest->TryGetArrayField(TEXT("ProfileWindows"), Times) && Times->Num() >= 2)
 		{
 			CostStart = (*Times)[0]->AsNumber();
 			CostEnd = Times->Last()->AsNumber();
@@ -450,9 +480,19 @@ bool SprintTrialReport::WriteDiagnostics(const FString& Source, const FString& O
 	Loads += FString::Printf(TEXT("%d,%d,%d,%d,%d,%d,%d,%d,%s,%s\n"), Owner.Num(), Server.Num(), OwnerMoves.Num(), ServerMoves.Num(),
 		Matched, Mismatched, CorrectionCount, Linked, *(Queued.IsEmpty() ? FString() : LexToString(AckQueued)),
 		*(Queued.IsEmpty() ? FString() : LexToString(CorrectionQueued)));
+	FString InputCsv;
+	if (bTapWindow)
+	{
+		const auto InObservation = [&](const FTrialEvent& Event)
+		{
+			return Event.PlatformSeconds >= CostStart && Event.PlatformSeconds < CostStart + SprintTapCompare::TotalSeconds;
+		};
+		InputCsv = InputDiagnostics(Owner.FilterByPredicate(InObservation), Server.FilterByPredicate(InObservation));
+	}
+	else { InputCsv = InputDiagnostics(Owner, Server); }
 	return DiagnosticCsv(Output, TEXT("move_timeline.csv"), Timeline)
 		&& DiagnosticCsv(Output, TEXT("correction_episodes.csv"), Corrections)
-		&& DiagnosticCsv(Output, TEXT("input_windows.csv"), InputDiagnostics(Owner, Server))
+		&& DiagnosticCsv(Output, TEXT("input_windows.csv"), InputCsv)
 		&& DiagnosticCsv(Output, TEXT("rpc_attempts.csv"), RpcAttempts(Source, Output, Owner))
 		&& DiagnosticCsv(Output, TEXT("diagnostic_coverage.csv"), Loads);
 }
@@ -649,16 +689,23 @@ bool SprintTrialReport::WriteSummary(const FString& Directory, const FJsonObject
 		return false;
 	}
 	int32 Corrections = 0;
+	double VideoCorrections = 0.;
+	const bool bVideo = Manifest.TryGetNumberField(TEXT("VideoOwnerCorrections"), VideoCorrections);
 	TArray<double> ReplayMs, Reconciliation;
 	for (const auto& Event : Owner)
 	{
+		if (Event.Name == TEXT("OwnerCorrection") && (bVideo || InWindow(Event))) { ++Corrections; }
 		if (!InWindow(Event)) { continue; }
-		if (Event.Name == TEXT("OwnerCorrection")) { ++Corrections; }
 		if (Event.Name == TEXT("OwnerReplay")) { ReplayMs.Add(Event.Value); }
 		if (Event.Name == TEXT("OwnerReplay") || Event.Name == TEXT("OwnerReconciled"))
 		{
 			Reconciliation.Add(FVector::Dist(Event.Position, Event.Other));
 		}
+	}
+	if (bVideo && Corrections != VideoCorrections)
+	{
+		Message = TEXT("Video HUD correction count does not match recorded owner correction receipts.");
+		return false;
 	}
 	const FString P95 = Percentile(Errors);
 	Summary.Add(TEXT("Samples"), Errors.Num());
@@ -712,7 +759,8 @@ bool SprintTrialReport::WriteSummary(const FString& Directory, const FJsonObject
 		}
 	}
 	Summary.Add(TEXT("OwnerCorrections"), Corrections);
-	if (End > Start) { Summary.Add(TEXT("OwnerCorrectionsPerMinute"), Corrections * 60. / (End - Start)); }
+	const double CorrectionWindow = bVideo ? Manifest.GetNumberField(TEXT("VideoDurationSeconds")) : End - Start;
+	if (CorrectionWindow > 0.) { Summary.Add(TEXT("OwnerCorrectionsPerMinute"), Corrections * 60. / CorrectionWindow); }
 	Summary.Add(TEXT("OwnerReplayP95Ms"), Percentile(ReplayMs));
 	Summary.Add(TEXT("OwnerReconciliationP95Cm"), Percentile(Reconciliation));
 	Message = FString::Printf(TEXT("%d samples | p95 %.3f cm | %d corrections"), Errors.Num(), FCString::Atod(*P95), Corrections);
@@ -750,4 +798,246 @@ bool SprintTrialReport::WriteFailure(const FString& Directory, const FJsonObject
 	Summary.Add(TEXT("ErrorP95Cm"), FString());
 	Summary.Add(TEXT("Failure"), Reason);
 	return Summary.Save(Directory);
+}
+
+namespace
+{
+	// OwnerCorrection can occur several times before one replay/reconciliation.
+	struct FTapWindowStats
+	{
+		int32 Receipts = 0, Large = 0, Crossed = 0, Unfinished = 0;
+		TArray<double> Distances;
+		int32 Checks = 0, Matched = 0, Mismatches = 0;
+	};
+
+	int32 TapWindow(double Time, double Start)
+	{
+		if (Time < Start || Time >= Start + SprintTapCompare::TotalSeconds) { return INDEX_NONE; }
+		return Time < Start + SprintTapCompare::MainSeconds ? 0 : 1;
+	}
+
+	FString TapNumber(const TOptional<double>& Value)
+	{
+		return Value.IsSet() ? DiagnosticNumber(*Value) : FString(TEXT("NA"));
+	}
+
+	void AddTapStats(FSummary& Summary, const FString& Prefix, const FTapWindowStats& Stats, double Seconds)
+	{
+		Summary.Add(*(Prefix + TEXT("OwnerCorrections")), Stats.Receipts);
+		Summary.Add(*(Prefix + TEXT("GroupSamples")), Stats.Distances.Num());
+		Summary.Add(*(Prefix + TEXT("LargeGroups")), Stats.Large);
+		Summary.Add(*(Prefix + TEXT("LargeGroupsPerMinute")), Stats.Large * 60. / Seconds);
+		Summary.Add(*(Prefix + TEXT("ReconciliationP95Cm")), Stats.Distances.IsEmpty() ? FString(TEXT("NA")) : Percentile(Stats.Distances));
+		Summary.Add(*(Prefix + TEXT("CrossBoundaryGroups")), Stats.Crossed);
+		Summary.Add(*(Prefix + TEXT("UnfinishedGroups")), Stats.Unfinished);
+		Summary.Add(*(Prefix + TEXT("ServerChecks")), Stats.Checks);
+		Summary.Add(*(Prefix + TEXT("MatchedChecks")), Stats.Matched);
+		Summary.Add(*(Prefix + TEXT("UnmatchedChecks")), Stats.Checks - Stats.Matched);
+		Summary.Add(*(Prefix + TEXT("UnmatchedCheckPct")), Stats.Checks
+			? DiagnosticNumber(100. * (Stats.Checks - Stats.Matched) / Stats.Checks) : FString(TEXT("NA")));
+		Summary.Add(*(Prefix + TEXT("CapMismatches")), Stats.Mismatches);
+	}
+}
+
+bool SprintTapReport::FinishCell(const FString& Directory, const FJsonObject& Manifest, FString& OutCard)
+{
+	FSummary Summary;
+	for (const TCHAR* Key : {TEXT("RunId"), TEXT("Environment"), TEXT("Network"), TEXT("Variant"), TEXT("ExecutableSha256"), TEXT("TrialBuild")})
+	{
+		FString Value;
+		Manifest.TryGetStringField(Key, Value);
+		Summary.Add(Key, Value);
+	}
+	Summary.Add(TEXT("Block"), Manifest.GetNumberField(TEXT("Block")));
+	const auto Fail = [&](const FString& Reason)
+	{
+		OutCard = Reason;
+		Summary.Add(TEXT("Status"), TEXT("Failed"));
+		Summary.Add(TEXT("Reason"), Reason);
+		if (!Summary.Save(Directory)) { OutCard += TEXT(" (could not write summary.csv)"); }
+		return false;
+	};
+	double Start = 0.;
+	if (!Manifest.TryGetNumberField(TEXT("OwnerInputStartPlatformSeconds"), Start) || !FMath::IsFinite(Start) || Start <= 0.)
+	{
+		return Fail(TEXT("Missing owner input start timestamp."));
+	}
+	const auto Owner = LoadEvents(FPaths::Combine(Directory, TEXT("owner/events.csv")));
+	const auto Server = LoadEvents(FPaths::Combine(Directory, TEXT("server/events.csv")));
+	const auto Observer = LoadEvents(FPaths::Combine(Directory, TEXT("observer/events.csv")));
+	TArray<FString> Problems;
+	for (const TCHAR* Role : {TEXT("owner"), TEXT("server"), TEXT("observer")})
+	{
+		const auto& Events = FCString::Strcmp(Role, TEXT("owner")) == 0 ? Owner :
+			FCString::Strcmp(Role, TEXT("server")) == 0 ? Server : Observer;
+		FString Dropped;
+		if (FFileHelper::LoadFileToString(Dropped, *FPaths::Combine(Directory, Role, TEXT("profile_dropped.txt"))) && FCString::Atoi(*Dropped) > 0)
+		{
+			Problems.Add(FString::Printf(TEXT("%s capture dropped events"), Role));
+		}
+		int32 Frames[2] = {};
+		double MaxInterval = 0.;
+		for (const auto& Event : Events)
+		{
+			const int32 Window = TapWindow(Event.PlatformSeconds, Start);
+			if (Event.Name != TEXT("TapFrame") || Window == INDEX_NONE || Event.Value <= 0.) { continue; }
+			++Frames[Window];
+			MaxInterval = FMath::Max(MaxInterval, Event.Value);
+		}
+		Summary.Add(*(FString(Role) + TEXT("PrimaryFrames")), Frames[0]);
+		Summary.Add(*(FString(Role) + TEXT("TailFrames")), Frames[1]);
+		Summary.Add(*(FString(Role) + TEXT("MaxFrameMs")), MaxInterval * 1000.);
+		if (!Frames[0] || !Frames[1]) { Problems.Add(FString::Printf(TEXT("%s frame evidence missing"), Role)); }
+		if (FCString::Strcmp(Role, TEXT("observer")) != 0 && MaxInterval > .125)
+		{
+			Problems.Add(FString::Printf(TEXT("%s frame exceeded 125 ms"), Role));
+		}
+	}
+
+	if (!SprintTrialReport::WriteDiagnostics(Directory, Directory, &Manifest)) { return Fail(TEXT("Could not write raw movement diagnostics.")); }
+	// Use the same event match (and row references) as the per-tap diagnostic CSV.
+	TArray<FString> TapLines, Header, Fields;
+	if (!FFileHelper::LoadFileToStringArray(TapLines, *FPaths::Combine(Directory, TEXT("input_windows.csv"))) || TapLines.Num() != 2)
+	{
+		return Fail(TEXT("Expected one planned tap in input_windows.csv."));
+	}
+	TapLines[0].ParseIntoArray(Header, TEXT(","), false);
+	TapLines[1].ParseIntoArray(Fields, TEXT(","), false);
+	const auto Field = [&](const TCHAR* Name) -> FString
+	{
+		const int32 Index = Header.IndexOfByKey(FString(Name));
+		return Fields.IsValidIndex(Index) ? Fields[Index] : FString();
+	};
+	const auto OptionalField = [&](const TCHAR* Name) -> TOptional<double>
+	{
+		const FString Value = Field(Name);
+		return Value.IsEmpty() ? TOptional<double>() : TOptional<double>(FCString::Atod(*Value));
+	};
+	const FString Outcome = Field(TEXT("Outcome"));
+	const auto Release = OptionalField(TEXT("ReleaseErrorMs"));
+	const auto Overlap = OptionalField(TEXT("OverlapMs"));
+	const bool bComplete = Outcome == TEXT("Overlap") && Release.IsSet() && Overlap.Get(0.) > 0.;
+	if (Field(TEXT("PlannedPressRow")).IsEmpty() || Field(TEXT("PlannedReleaseRow")).IsEmpty()
+		|| !FMath::IsNearlyEqual(OptionalField(TEXT("PlannedHeldMs")).Get(0.), 100., .01))
+	{
+		Problems.Add(TEXT("Planned press/release evidence does not match the 100 ms schedule"));
+	}
+	Summary.Add(TEXT("PlannedTaps"), 1.);
+	Summary.Add(TEXT("TapOutcome"), Outcome);
+	Summary.Add(TEXT("TapComplete"), int32(bComplete));
+	for (const TCHAR* Name : {TEXT("OwnerHeldMs"), TEXT("ServerAppliedHeldMs"), TEXT("OverlapMs"), TEXT("StartErrorMs"), TEXT("ReleaseErrorMs")})
+	{
+		Summary.Add(Name, TapNumber(OptionalField(Name)));
+	}
+	Summary.Add(TEXT("AbsReleaseErrorMs"), Release.IsSet() ? DiagnosticNumber(FMath::Abs(*Release)) : FString(TEXT("NA")));
+	Summary.Add(TEXT("ReleaseMissing"), int32(!Release.IsSet()));
+	const int32 ServerReleaseIndex = FCString::Atoi(*Field(TEXT("ServerReleaseMoveRow"))) - 2;
+	const int32 ReleaseWindow = Server.IsValidIndex(ServerReleaseIndex) ? TapWindow(Server[ServerReleaseIndex].PlatformSeconds, Start) : INDEX_NONE;
+	Summary.Add(TEXT("ServerReleaseWindow"), ReleaseWindow == 0 ? TEXT("Primary") : ReleaseWindow == 1 ? TEXT("Tail") : TEXT("Unobserved"));
+
+	FTapWindowStats Stats[2];
+	TMap<FString, double> OwnerCaps, ServerCaps;
+	for (const auto& Event : Owner)
+	{
+		if (Event.Name == TEXT("OwnerAppliedMove")) { OwnerCaps.Add(MoveKey(Event), Event.Cap()); }
+	}
+	for (const auto& Event : Server)
+	{
+		if (Event.Name == TEXT("ServerAppliedMove")) { ServerCaps.Add(MoveKey(Event), Event.Cap()); }
+	}
+	for (const auto& Event : Server)
+	{
+		const int32 Window = TapWindow(Event.PlatformSeconds, Start);
+		if (Window == INDEX_NONE || Event.Name != TEXT("ServerCheck")) { continue; }
+		auto& Current = Stats[Window];
+		++Current.Checks;
+		const FString Key = MoveKey(Event);
+		const double* Predicted = OwnerCaps.Find(Key);
+		const double* Applied = ServerCaps.Find(Key);
+		if (Predicted && Applied)
+		{
+			++Current.Matched;
+			Current.Mismatches += !FMath::IsNearlyEqual(*Predicted, *Applied);
+		}
+	}
+	if (!Stats[0].Matched) { Problems.Add(TEXT("No matched owner/server checks in primary window")); }
+
+	FString Groups = TEXT("GroupId,Window,FirstOwnerReceiptRow,LastOwnerReceiptRow,Receipts,OwnerReplayRow,FirstReceiptSeconds,ReplaySeconds,DisplacementCm,Large,CrossedBoundary,Status\n");
+	const FTrialEvent* FirstReceipt = nullptr;
+	const FTrialEvent* LastReceipt = nullptr;
+	int32 Receipts = 0, GroupId = 0;
+	const auto EndGroup = [&](const FTrialEvent* Replay)
+	{
+		if (!FirstReceipt) { return; }
+		const int32 Window = TapWindow(FirstReceipt->PlatformSeconds, Start);
+		if (Window != INDEX_NONE)
+		{
+			auto& Current = Stats[Window];
+			const bool bMeasured = Replay && Replay->PlatformSeconds < Start + SprintTapCompare::TotalSeconds;
+			TOptional<double> Size;
+			if (bMeasured)
+			{
+				Size = FVector::Dist(Replay->Position, Replay->Other);
+				Current.Distances.Add(*Size);
+				Current.Large += *Size >= SprintTapCompare::LargeCm;
+			}
+			else { ++Current.Unfinished; }
+			const bool bCrossed = Replay && TapWindow(Replay->PlatformSeconds, Start) != Window;
+			Current.Crossed += bCrossed;
+			Groups += FString::Join(TArray<FString>{LexToString(++GroupId), Window == 0 ? TEXT("Primary") : TEXT("Tail"),
+				LexToString(FirstReceipt->RawRow), LexToString(LastReceipt->RawRow), LexToString(Receipts),
+				Replay ? LexToString(Replay->RawRow) : FString(), DiagnosticNumber(FirstReceipt->PlatformSeconds - Start),
+				Replay ? DiagnosticNumber(Replay->PlatformSeconds - Start) : FString(), TapNumber(Size),
+				Size.IsSet() ? LexToString(int32(*Size >= SprintTapCompare::LargeCm)) : FString(TEXT("NA")),
+				LexToString(int32(bCrossed)), bMeasured ? TEXT("Measured") : TEXT("Unfinished")}, TEXT(",")) + TEXT("\n");
+		}
+		FirstReceipt = LastReceipt = nullptr;
+		Receipts = 0;
+	};
+	for (const auto& Event : Owner)
+	{
+		if (Event.Name == TEXT("OwnerCorrection"))
+		{
+			const int32 Window = TapWindow(Event.PlatformSeconds, Start);
+			if (Window != INDEX_NONE) { ++Stats[Window].Receipts; }
+			if (!FirstReceipt) { FirstReceipt = &Event; }
+			LastReceipt = &Event;
+			++Receipts;
+		}
+		else if (Event.Name == TEXT("OwnerReplay") || Event.Name == TEXT("OwnerReconciled")) { EndGroup(&Event); }
+	}
+	EndGroup(nullptr);
+	if (!DiagnosticCsv(Directory, TEXT("reconciliation_groups.csv"), Groups)) { return Fail(TEXT("Could not save reconciliation groups.")); }
+	AddTapStats(Summary, TEXT("Primary"), Stats[0], SprintTapCompare::MainSeconds);
+	AddTapStats(Summary, TEXT("Tail"), Stats[1], SprintTapCompare::TotalSeconds - SprintTapCompare::MainSeconds);
+	if (Stats[0].Unfinished) { Problems.Add(TEXT("Primary receipt has no reconciliation within the observation period")); }
+
+	TOptional<double> LastUpdate;
+	TOptional<FVector> LastMesh;
+	TArray<double> UpdateGaps;
+	double ReverseCm = 0.;
+	for (const auto& Event : Observer)
+	{
+		if (TapWindow(Event.PlatformSeconds, Start) != 0) { continue; }
+		if (Event.Name == TEXT("RemoteMovement"))
+		{
+			if (LastUpdate.IsSet()) { UpdateGaps.Add((Event.PlatformSeconds - *LastUpdate) * 1000.); }
+			LastUpdate = Event.PlatformSeconds;
+		}
+		if (Event.Name == TEXT("TapFrame"))
+		{
+			if (LastMesh.IsSet()) { ReverseCm += FMath::Max(0., -FVector::DotProduct(Event.Other - *LastMesh, SprintTapCompare::Heading().Vector())); }
+			LastMesh = Event.Other;
+		}
+	}
+	Summary.Add(TEXT("ObserverUpdateGapSamples"), UpdateGaps.Num());
+	Summary.Add(TEXT("ObserverUpdateGapP95Ms"), UpdateGaps.IsEmpty() ? FString(TEXT("NA")) : Percentile(UpdateGaps));
+	Summary.Add(TEXT("ObserverReverseMeshCm"), ReverseCm);
+	if (!Problems.IsEmpty()) { return Fail(FString::Join(Problems, TEXT("; "))); }
+	Summary.Add(TEXT("Status"), TEXT("Completed"));
+	if (!Summary.Save(Directory)) { OutCard = TEXT("Could not save cell summary."); return false; }
+	OutCard = FString::Printf(TEXT("Tap %s | held owner %s / server %s ms | release %s ms | owner corrections %d | large groups %d | tail %d/%d"),
+		*Outcome, *TapNumber(OptionalField(TEXT("OwnerHeldMs"))), *TapNumber(OptionalField(TEXT("ServerAppliedHeldMs"))), *TapNumber(Release),
+		Stats[0].Receipts, Stats[0].Large, Stats[1].Receipts, Stats[1].Large);
+	return true;
 }
