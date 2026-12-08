@@ -105,3 +105,22 @@
    ```
 
 구현 담당자는 변경 후 `GE_AIReplicationEditor Win64 Development` 빌드 결과와 실제 지원되는 명령 순서를 전달한다. 자동화·PIE·별도 프로세스 실험은 사용자가 직접 수행하거나 별도로 실행을 요청할 때 진행한다.
+
+## 패키지의 보정 예방과 전체 트래픽 측정
+
+1. 수정된 `GE_AIReplicationEditor Win64 Development`로 에디터를 다시 연다. 프로젝트 루트 PowerShell에서 `./Scripts/PackageLan.ps1`을 실행해 최신 Windows Development 패키지를 준비한다. 패키징이 끝나면 작업 폴더의 `Windows/GE_AIReplication/Binaries/Win64/GE_AIReplication.exe`를 사용한다.
+2. Windows에서 PowerShell 7과 Wireshark의 TShark·Npcap을 준비한다. 에디터 환경의 `PATH`에서 `pwsh.exe`를 실행할 수 있어야 한다. PowerShell에서 `& 'C:/Program Files/Wireshark/tshark.exe' -D`로 루프백 캡처 인터페이스를 확인한다. 기본값은 `\Device\NPF_Loopback`이다. 설치가 캡처를 관리자에게만 허용하면 해당 권한으로 에디터를 열어야 한다. UDP 18777을 비워 둔다.
+3. 에디터의 **Output Log 명령 입력란**에 아래 한 줄을 입력한다. PIE를 시작할 필요가 없다. 런처가 `Lv_Jang`의 Listen 서버와 `owner`, `observer` 클라이언트를 시작하고, 캡처가 준비된 뒤 60초 혼합 탭 입력을 재생한다. 조건·방식마다 프로세스를 다시 시작해 이전 입력과 패킷이 다음 실행에 섞이지 않게 한다. 기본은 네 회선 프로필 × 세 방식 × 한 블록이며 캡처 창만 약 16분이다.
+
+   ```text
+   SprintTrial.Packaged "C:/.../Windows/GE_AIReplication/Binaries/Win64/GE_AIReplication.exe"
+   ```
+
+   참가자별 상·하향을 바꾸려면 `Scripts/SprintPackagedLinks.csv`를 별도 경로에 복사한다. 프로필마다 `owner`, `observer`를 한 행씩 두고 지연 범위(ms)와 손실률(%)을 입력한다. 측정 대상만 아픈 회선에 두는 실험과 별개로, 관찰자 하향만 변경한 프로필을 추가하면 원격 표시 품질을 확인할 수 있다. 아래 예시는 기본 TShark 경로를 사용하고 두 블록을 실행한다.
+
+   ```text
+   SprintTrial.Packaged "C:/.../Windows/GE_AIReplication/Binaries/Win64/GE_AIReplication.exe" - "C:/.../my-links.csv" 2
+   ```
+
+4. Output Log에서 `Results:`가 표시되면 해당 `Saved/Tasks` 폴더의 `attempts.csv`를 먼저 연다. 완료한 실행의 `manifest.json`에서 양쪽 실제 적용값을 확인한다. 서버는 `packaged_metrics.csv`의 검사 1,000회당 오차·위치 오차 p95·큐에 넣은 보정, 소유자는 입력 겹침과 해제 오차·수신 및 재생 후 변위, 관찰자는 원격 갱신 간격·메시 오프셋을 확인한다. 보정 큐·실제 패킷·소유자 수신 건수는 별개의 관측값이다. `cost_pairs.csv`는 동일 프로필과 블록의 후보−기준 차이다.
+5. 각 실행의 `packet_rates.csv`에서 소유자와 관찰자의 네 UDP 흐름을 확인한다. 크기는 **IPv4 패킷 길이**로 집계하므로 IP·UDP 헤더와 UE 패킷 데이터가 들어간다. `traffic.pcapng`와 `packets.tsv`는 원본이다. 루프백 링크 계층은 합산에서 제외하며, 클라이언트 수신에서 모의 드롭된 패킷은 이미 루프백을 통과했으므로 캡처에 남는다. UE 연결 카운터는 별도로 비교한다. 전체 캡처에는 `Lv_Jang`에서 실제 발생한 게임 트래픽이 들어가며, 입력표가 구동하는 부하는 혼합 달리기 탭이다. 별도 전투 재생이나 대역폭 제한은 이 실행에 포함되지 않는다.

@@ -1,7 +1,8 @@
 #include "CoreMinimal.h"
 
-#if WITH_EDITOR && DO_ENABLE_NET_TEST
+#if !UE_BUILD_SHIPPING
 
+#include "SprintTrialStandaloneIO.h"
 #include "SprintTrialCapture.h"
 #include "SprintTrialCharacter.h"
 #include "SprintTrialInput.h"
@@ -23,9 +24,11 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Serialization/JsonSerializer.h"
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
 #include "Trace/Trace.h"
+#endif
 
-namespace
+namespace SprintCostStandalone
 {
 	constexpr double MeasureSeconds = 60.;
 	constexpr double TailSeconds = 10.;
@@ -64,6 +67,10 @@ namespace
 			}
 			bServer = Role == TEXT("server");
 			bOwner = Role == TEXT("owner");
+			bPackaged = FParse::Param(FCommandLine::Get(), TEXT("SprintPackaged"));
+#if !WITH_EDITOR
+			if (!bPackaged) { Fail(TEXT("The packaged runner requires -SprintPackaged.")); return; }
+#endif
 			if ((!bOwner && !bServer && Role != TEXT("observer")) ||
 				!FGuid::ParseExact(Plan->GetStringField(TEXT("RunId")), EGuidFormats::Digits, TrialId))
 			{
@@ -75,9 +82,16 @@ namespace
 			if (auto* Idle = IConsoleManager::Get().FindConsoleVariable(TEXT("t.IdleWhenNotForeground"))) { Idle->Set(0); }
 			Variant = Plan->GetStringField(TEXT("Variant"));
 			Pattern = Plan->GetStringField(TEXT("Scenario"));
-			FString Error;
-			if ((bOwner || bServer) && !Profile.Start(Path(Role), Error)) { Fail(Error); return; }
-			Profile.ResetCell(TrialId);
+			bPrevention = bPackaged && Plan->HasTypedField<EJson::Boolean>(TEXT("PackagedPrevention"))
+				&& Plan->GetBoolField(TEXT("PackagedPrevention"));
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+			if (!bPackaged)
+			{
+				FString Error;
+				if ((bOwner || bServer) && !Profile.Start(Path(Role), Error)) { Fail(Error); return; }
+				Profile.ResetCell(TrialId);
+			}
+#endif
 			for (const auto& Value : Plan->GetArrayField(TEXT("InputEdges")))
 			{
 				const auto& Edge = Value->AsObject();
@@ -95,12 +109,19 @@ namespace
 		FString RolePath(const FString& Name) const { return FPaths::Combine(Root, Role, Name); }
 		bool Exists(const FString& Name) const { return IFileManager::Get().FileExists(*Path(Name)); }
 
+		void StopProfile()
+		{
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+			if (!bPackaged) { Profile.Stop(); }
+#endif
+		}
+
 		bool Fail(const FString& Reason)
 		{
 			UE_LOG(LogTemp, Error, TEXT("SprintCost %s: %s"), *Role, *Reason);
 			bFinished = true;
 			if (Capture.IsValid()) { Capture->Fail(Reason); }
-			Profile.Stop();
+			StopProfile();
 			if (!Root.IsEmpty() && !Role.IsEmpty()) { WriteAtomic(RolePath(TEXT("role_failed.txt")), Reason); }
 			FPlatformMisc::RequestExitWithStatus(false, 1);
 			return false;
@@ -113,7 +134,8 @@ namespace
 			{
 				UWorld* Candidate = Context.World();
 				if (Candidate && Candidate->WorldType == EWorldType::Game &&
-					Candidate->GetNetMode() == (bServer ? NM_DedicatedServer : NM_Client)) { return Candidate; }
+					(Candidate->GetNetMode() == (bServer ? NM_DedicatedServer : NM_Client) ||
+						(bPackaged && bServer && Candidate->GetNetMode() == NM_ListenServer))) { return Candidate; }
 			}
 			return nullptr;
 		}
@@ -141,14 +163,52 @@ namespace
 			return Controller.GetPawn() == Pawn;
 		}
 
+		static APlayerController* FindParticipant(UWorld& InWorld, const FName Tag)
+		{
+			for (auto It = InWorld.GetPlayerControllerIterator(); It; ++It)
+			{
+				if (auto* Controller = It->Get(); Controller && Controller->ActorHasTag(Tag)) { return Controller; }
+			}
+			return nullptr;
+		}
+
+		void ApplyNetworkSettings()
+		{
+			FPacketSimulationSettings Settings;
+			if (bPackaged && !bServer)
+			{
+				const auto& Link = Plan->GetObjectField(bOwner ? TEXT("OwnerLink") : TEXT("ObserverLink"));
+				Settings.PktLagMin = Link->GetIntegerField(TEXT("UpMinMs"));
+				Settings.PktLagMax = Link->GetIntegerField(TEXT("UpMaxMs"));
+				Settings.PktLoss = Link->GetIntegerField(TEXT("UpLossPct"));
+				Settings.PktIncomingLagMin = Link->GetIntegerField(TEXT("DownMinMs"));
+				Settings.PktIncomingLagMax = Link->GetIntegerField(TEXT("DownMaxMs"));
+				Settings.PktIncomingLoss = Link->GetIntegerField(TEXT("DownLossPct"));
+			}
+			else if (bOwner)
+			{
+				Settings = SprintTrialInput::OwnerEmulation(Plan->GetIntegerField(TEXT("JitterMs")), Plan->GetIntegerField(TEXT("LossPct")));
+			}
+			Driver->SetPacketSimulationSettings(Settings);
+			if (bPackaged)
+			{
+				const auto& Applied = Driver->PacketSimulationSettings;
+				EffectiveLink->SetNumberField(TEXT("UpMinMs"), Applied.PktLagMin);
+				EffectiveLink->SetNumberField(TEXT("UpMaxMs"), Applied.PktLagMax);
+				EffectiveLink->SetNumberField(TEXT("UpLossPct"), Applied.PktLoss);
+				EffectiveLink->SetNumberField(TEXT("DownMinMs"), Applied.PktIncomingLagMin);
+				EffectiveLink->SetNumberField(TEXT("DownMaxMs"), Applied.PktIncomingLagMax);
+				EffectiveLink->SetNumberField(TEXT("DownLossPct"), Applied.PktIncomingLoss);
+			}
+		}
+
 		bool Prepare()
 		{
 			UWorld* Candidate = FindWorld();
 			if (!Candidate || !Candidate->GetNetDriver()) { return true; }
 			if (bServer)
 			{
-				auto It = Candidate->GetPlayerControllerIterator();
-				APlayerController* Controller = It ? It->Get() : nullptr;
+				APlayerController* Controller = bPackaged ? FindParticipant(*Candidate, TEXT("SprintParticipant.owner")) : Candidate->GetFirstPlayerController();
 				if (!Controller || !Controller->GetPawn() || !Controller->GetNetConnection()) { return true; }
 				if (!Subject.IsValid() && !Spawn(*Candidate, *Controller)) { return Fail(TEXT("Could not spawn the trial character at the specified foot location.")); }
 				if (Controller->AcknowledgedPawn != Subject.Get() || !Subject->GetCharacterMovement()->IsMovingOnGround()
@@ -182,13 +242,11 @@ namespace
 			Driver = Candidate->GetNetDriver();
 			Capture = USprintTrialCapture::Find(Candidate);
 			if (!Capture.IsValid() || !Capture->Open(Root, Role, TrialId, true)) { return Fail(TEXT("Could not open role capture.")); }
-			if (bOwner)
-			{
-				Driver->SetPacketSimulationSettings(SprintTrialInput::OwnerEmulation(Plan->GetIntegerField(TEXT("JitterMs")),
-					Plan->GetIntegerField(TEXT("LossPct"))));
-			}
-			else { Driver->SetPacketSimulationSettings(FPacketSimulationSettings()); }
-			if (bOwner || bServer) { Profile.BindEndpoint(*Driver, *Subject, bServer); }
+			if (bPrevention && (bServer || bOwner)) { Capture->EnablePreventionDiagnostics(); }
+			ApplyNetworkSettings();
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+			if (!bPackaged && (bOwner || bServer)) { Profile.BindEndpoint(*Driver, *Subject, bServer); }
+#endif
 			if (!WriteAtomic(RolePath(TEXT("ready.txt")), FString::Printf(TEXT("%.9f"), FPlatformTime::Seconds())))
 			{
 				return Fail(TEXT("Could not mark role ready."));
@@ -207,6 +265,7 @@ namespace
 			{
 				FString Start;
 				if (bOwner && Exists(TEXT("server/ready.txt")) && Exists(TEXT("observer/ready.txt")) &&
+					(!bPackaged || Exists(TEXT("capture_ready.txt"))) &&
 					!Exists(TEXT("start.txt")) && !WriteAtomic(Path(TEXT("start.txt")), FString::Printf(TEXT("%.9f"), Now + WarmupSeconds + 1.)))
 				{
 					return Fail(TEXT("Could not schedule shared start."));
@@ -223,11 +282,14 @@ namespace
 			if (!bCaptured && Now >= StartSeconds + MeasureSeconds + TailSeconds)
 			{
 				if (!bCostSaved || !Capture->Finish()) { return Fail(TEXT("Could not finalize role data.")); }
-				Profile.Stop();
+				StopProfile();
 				bCaptured = true;
 				Deadline = Now + 120.;
 			}
-			if (!bCaptured || ((bOwner || bServer) && UE::Trace::IsTracing())) { return true; }
+			if (!bCaptured) { return true; }
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+			if (!bPackaged && (bOwner || bServer) && UE::Trace::IsTracing()) { return true; }
+#endif
 			if (!bRoleDone)
 			{
 				if (!WriteAtomic(RolePath(TEXT("role_done.txt")), TEXT("Completed"))) { return Fail(TEXT("Could not mark role complete.")); }
@@ -244,9 +306,31 @@ namespace
 			return false;
 		}
 
-		const UNetConnection* Connection() const
+		UNetConnection* Connection() const
 		{
 			return bServer ? Subject->GetNetConnection() : Driver->ServerConnection.Get();
+		}
+
+		UNetConnection* ObserverConnection(UWorld& InWorld) const
+		{
+			const auto* Controller = FindParticipant(InWorld, TEXT("SprintParticipant.observer"));
+			return Controller ? Controller->GetNetConnection() : nullptr;
+		}
+
+		bool SavePackagedEndpoint(UWorld& InWorld, UNetConnection& Net, double Now, FJsonObject& Endpoint)
+		{
+			Endpoint.SetNumberField(TEXT("WindowStartUnix"), StartUnix);
+			Endpoint.SetNumberField(TEXT("WindowEndUnix"), StartUnix + Now - CounterStart);
+			Endpoint.SetObjectField(TEXT("EffectiveLink"), EffectiveLink);
+			Endpoint.SetStringField(TEXT("RemoteAddress"), Net.LowLevelGetRemoteAddress(true));
+			Endpoint.SetNumberField(TEXT("MaxFrameIntervalMs"), MaxFrameIntervalMs);
+			if (!bServer) { return true; }
+			auto* Observer = ObserverConnection(InWorld);
+			if (!Observer || Observer->OutTotalBytes < ObserverStartBytes || Observer->OutTotalPackets < ObserverStartPackets) { return false; }
+			Endpoint.SetStringField(TEXT("ObserverRemoteAddress"), Observer->LowLevelGetRemoteAddress(true));
+			Endpoint.SetNumberField(TEXT("ObserverSentBytes"), Observer->OutTotalBytes - ObserverStartBytes);
+			Endpoint.SetNumberField(TEXT("ObserverSentPackets"), Observer->OutTotalPackets - ObserverStartPackets);
+			return true;
 		}
 
 		void TickWorld(UWorld* InWorld, ELevelTick, float Delta)
@@ -256,7 +340,18 @@ namespace
 			const double Elapsed = Now - StartSeconds;
 			const bool bMeasuring = Elapsed >= 0. && Elapsed < MeasureSeconds;
 			const int32 Phase = bMeasuring ? FMath::Min(4, int32(Elapsed / (MeasureSeconds / 5.))) : INDEX_NONE;
-			if (bMeasuring && Delta > .125f && bOwner) { Fail(TEXT("Owner frame exceeded 125 ms.")); return; }
+			const double FrameInterval = LastTick > 0. ? Now - LastTick : 0.;
+			LastTick = Now;
+			if (bMeasuring && bPackaged) { MaxFrameIntervalMs = FMath::Max(MaxFrameIntervalMs, FrameInterval * 1000.); }
+			if (bPrevention && (bOwner || bServer) && FrameInterval > 0.)
+			{
+				Capture->RecordTiming(ESprintProfileEvent::FrameInterval, Now - FrameInterval, Now);
+			}
+			if (bMeasuring && ((bOwner && Delta > .125f) || (bPackaged && (bOwner || bServer) && FrameInterval > .125)))
+			{
+				Fail(TEXT("Server or owner frame exceeded 125 ms."));
+				return;
+			}
 			if (bOwner && !Subject->GetCharacterMovement()->IsMovingOnGround())
 			{
 				Fail(TEXT("The trial character left the floor."));
@@ -270,25 +365,46 @@ namespace
 			if (!bOwner && !bServer)
 			{
 				Capture->Record(*Subject, TEXT("RemoteSample"));
-				if (Elapsed >= MeasureSeconds) { bCostSaved = true; }
-				return;
+				if (!bPackaged)
+				{
+					if (Elapsed >= MeasureSeconds) { bCostSaved = true; }
+					return;
+				}
 			}
-			const auto* Net = Connection();
+			auto* Net = Connection();
 			if (!Net) { Fail(TEXT("The owner connection was lost.")); return; }
 			if (bMeasuring && Phase != CurrentPhase)
 			{
 				if (Phase != CurrentPhase + 1) { Fail(TEXT("A measurement phase was skipped.")); return; }
 				if (Phase == 0)
 				{
-					Profile.BindEndpoint(*Driver, *Subject, bServer);
 					StartBytes = Net->OutTotalBytes;
 					StartPackets = Net->OutTotalPackets;
 					CounterStart = Now;
+					if (bPackaged)
+					{
+						const FDateTime Utc = FDateTime::UtcNow();
+						StartUnix = (Utc - FDateTime(1970, 1, 1)).GetTotalSeconds();
+						if (bServer)
+						{
+							const auto* Observer = ObserverConnection(*InWorld);
+							if (!Observer) { Fail(TEXT("The observer connection was lost.")); return; }
+							ObserverStartBytes = Observer->OutTotalBytes;
+							ObserverStartPackets = Observer->OutTotalPackets;
+						}
+					}
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+					else { Profile.BindEndpoint(*Driver, *Subject, bServer); }
+#endif
 				}
-				Profile.MarkPhase(Phase, Now);
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+				if (!bPackaged) { Profile.MarkPhase(Phase, Now); }
+#endif
 				CurrentPhase = Phase;
 			}
-			if (bMeasuring && bOwner) { Profile.RecordFrame(Phase, Now, Delta); }
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+			if (!bPackaged && bMeasuring && bOwner) { Profile.RecordFrame(Phase, Now, Delta); }
+#endif
 			if (Elapsed >= MeasureSeconds && !bCostSaved)
 			{
 				if (CurrentPhase != 4 || Net->OutTotalBytes < StartBytes || Net->OutTotalPackets < StartPackets)
@@ -305,8 +421,16 @@ namespace
 				Endpoint->SetStringField(TEXT("StartFoot"), Foot.ToString());
 				Endpoint->SetStringField(TEXT("ConditionHash"), Plan->GetStringField(TEXT("ConditionHash")));
 				Endpoint->SetStringField(TEXT("ProfileWalkCondition"), Plan->GetStringField(TEXT("ConditionHash")));
-				Profile.DescribeEnvironment(*InWorld, *Endpoint);
-				if (!Profile.SaveCell(Path(Role), Now, *Endpoint) || !WriteJson(RolePath(TEXT("endpoint.json")), Endpoint))
+				bool bSaved = true;
+				if (bPackaged) { bSaved = SavePackagedEndpoint(*InWorld, *Net, Now, *Endpoint); }
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+				else
+				{
+					Profile.DescribeEnvironment(*InWorld, *Endpoint);
+					bSaved = Profile.SaveCell(Path(Role), Now, *Endpoint);
+				}
+#endif
+				if (!bSaved || !WriteJson(RolePath(TEXT("endpoint.json")), Endpoint))
 				{
 					Fail(TEXT("Could not save endpoint data."));
 					return;
@@ -343,10 +467,6 @@ namespace
 			const double EndSkew = FMath::Abs(Owner->GetNumberField(TEXT("WindowEnd")) - Server->GetNumberField(TEXT("WindowEnd")));
 			if (StartSkew > .125 || EndSkew > .125) { return false; }
 			for (const auto& Field : Owner->Values) { Plan->SetField(Field.Key, Field.Value); }
-			for (const TCHAR* Key : {TEXT("ProfileServerInstance"), TEXT("ProfileServerConnection"), TEXT("ProfileServerNetId")})
-			{
-				Plan->SetField(Key, Server->TryGetField(Key));
-			}
 			Plan->SetObjectField(TEXT("OwnerEndpoint"), Owner);
 			Plan->SetObjectField(TEXT("ServerEndpoint"), Server);
 			Plan->SetNumberField(TEXT("StartSkewMs"), StartSkew * 1000.);
@@ -359,9 +479,34 @@ namespace
 			const auto* NetSettings = GetDefault<AGameNetworkManager>();
 			Plan->SetNumberField(TEXT("ClientErrorUpdateRateLimit"), NetSettings->ClientErrorUpdateRateLimit);
 			Plan->SetNumberField(TEXT("MaxPositionErrorSquared"), NetSettings->MAXPOSITIONERRORSQUARED);
-			if (IFileManager::Get().Copy(*Path(TEXT("frames.csv")), *Path(TEXT("owner/frames.csv"))) != COPY_OK) { return false; }
+			if (bPackaged)
+			{
+				if (bPrevention) { Plan->SetNumberField(TEXT("PreventionSchema"), 1); }
+				TSharedPtr<FJsonObject> Observer;
+				if (!ReadJson(Path(TEXT("observer/endpoint.json")), Observer)) { return false; }
+				Plan->SetObjectField(TEXT("ObserverEndpoint"), Observer);
+				Plan->SetArrayField(TEXT("ProfileWindows"), {MakeShared<FJsonValueNumber>(Owner->GetNumberField(TEXT("WindowStart"))),
+					MakeShared<FJsonValueNumber>(Owner->GetNumberField(TEXT("WindowEnd")))});
+			}
+			else
+			{
+				for (const TCHAR* Key : {TEXT("ProfileServerInstance"), TEXT("ProfileServerConnection"), TEXT("ProfileServerNetId")})
+				{
+					const TSharedPtr<FJsonValue> Field = Server->TryGetField(Key);
+					if (!Field.IsValid())
+					{
+						UE_LOG(LogTemp, Error, TEXT("SprintCost: server endpoint is missing trace field %s."), Key);
+						return false;
+					}
+					Plan->SetField(Key, Field);
+				}
+				if (IFileManager::Get().Copy(*Path(TEXT("frames.csv")), *Path(TEXT("owner/frames.csv"))) != COPY_OK) { return false; }
+			}
 			if (!WriteJson(Path(TEXT("manifest.json")), Plan.ToSharedRef())) { return false; }
-			if (!FSprintTrialProfile::AnalyzeSplit(Root) || !SprintTrialReport::WriteDiagnostics(Root, Root)) { return false; }
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
+			if (!bPackaged && !FSprintTrialProfile::AnalyzeSplit(Root)) { return false; }
+#endif
+			if (!SprintTrialReport::WriteDiagnostics(Root, Root)) { return false; }
 			return WriteAtomic(Path(TEXT("complete.txt")), TEXT("Completed"));
 		}
 
@@ -373,13 +518,17 @@ namespace
 		TWeakObjectPtr<UNetDriver> Driver;
 		TWeakObjectPtr<USprintTrialCapture> Capture;
 		TWeakObjectPtr<ASprintTrialCharacter> Subject;
+#if WITH_EDITOR && DO_ENABLE_NET_TEST
 		FSprintTrialProfile Profile;
+#endif
+		TSharedRef<FJsonObject> EffectiveLink = MakeShared<FJsonObject>();
 		FVector Foot = FVector::ZeroVector;
 		double Heading = 0., Deadline = 0., StartSeconds = -1., CounterStart = 0.;
-		int64 StartBytes = 0, StartPackets = 0;
+		double StartUnix = 0., LastTick = 0., MaxFrameIntervalMs = 0.;
+		int64 StartBytes = 0, StartPackets = 0, ObserverStartBytes = 0, ObserverStartPackets = 0;
 		int32 CurrentPhase = INDEX_NONE, NextEdge = 0;
-		bool bOwner = false, bServer = false, bReady = false, bCostSaved = false;
-		bool bCaptured = false, bRoleDone = false, bFinished = false;
+		bool bOwner = false, bServer = false, bReady = false, bCostSaved = false, bPackaged = false;
+		bool bCaptured = false, bRoleDone = false, bFinished = false, bPrevention = false;
 	};
 
 	FSprintStandalone Standalone;
