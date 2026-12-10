@@ -2,6 +2,8 @@
 
 처음 방문: [빠른 시작](Guides/QuickStart.md) · [실험 명령](Guides/ExperimentCommands.md) · [빌드/패키징](Guides/BuildAndPackage.md) · [결과 관리](Guides/ResultsAndArtifacts.md).
 
+공유 작업 규칙: [개발 및 검증 절차](Guides/DevelopmentWorkflow.md). 개인용 `AGENTS.md`와 `.codex/`는 Git에서 제외한다.
+
 - 구조: [개요](Architecture/Overview.md) · [폴더 지도](Architecture/DirectoryMap.md) · [의존 관계](Architecture/DependencyMap.md)
 - 연구: [A](Research/A_StateSync/README.md) · [B](Research/B_OwnerRecovery/README.md) · [C](Research/C_ObserverSmoothing/README.md) · [ABC](Research/ABC_Integration/README.md) · [SharpMovement](Research/SharpMovement/README.md) · [RootMotion](Research/RootMotion/README.md)
 - 이력: [Changelog](Changelog.md) · [v3 이전표](Migration/v3_PathMap.md) · [v3 검증](Migration/v3_Validation.md) · [v3.2 정리 및 검증](Migration/v3_2_Stabilization.md) · [과거 자료](Archive/README.md)

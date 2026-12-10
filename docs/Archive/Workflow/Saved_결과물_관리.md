@@ -43,4 +43,4 @@ $task = ./Scripts/Common/NewSavedTask.ps1 -TaskName 'LAN-check' `
 
 언리얼 자체의 Logs, Autosaves, Config, 셰이더/빌드 캐시, Cook/Stage 임시 출력은 엔진 기본 동작을 유지한다. 이 규칙은 Saved 전체를 감시해서 파일을 옮기는 기능이 아니다. 수동 명령도 출력 경로를 작업 폴더로 지정해야 한다. 기존 결과는 자동 재배치하지 않는다.
 
-`Saved` 내용은 `.gitignore`로 제외된다. 이 문서, 루트 `AGENTS.md`, 생성 스크립트는 Git으로 공유하고 결과물은 필요한 경우 README를 포함한 작업 폴더 전체를 별도 공유한다. 팀에 규칙을 배포하려면 이 파일들을 함께 커밋한다.
+`Saved` 내용은 `.gitignore`로 제외된다. 이 문서와 [공유 개발 절차](../../Guides/DevelopmentWorkflow.md), 생성 스크립트는 Git으로 공유하고 결과물은 필요한 경우 README를 포함한 작업 폴더 전체를 별도 공유한다. 팀에 규칙을 배포하려면 이 파일들을 함께 커밋한다. 루트 `AGENTS.md`와 `.codex/`는 개인 설정으로 취급하며 Git에서 제외한다.
