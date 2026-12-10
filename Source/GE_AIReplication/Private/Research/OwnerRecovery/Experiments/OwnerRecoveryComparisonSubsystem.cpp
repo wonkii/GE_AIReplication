@@ -1,6 +1,6 @@
-#include "LocalRubberbandComparisonSubsystem.h"
-#include "Research/OwnerRecovery/Mover/LocalRubberbandMoverPawn.h"
-#include "Research/OwnerRecovery/CMC/LocalRubberbandCharacter.h"
+#include "OwnerRecoveryComparisonSubsystem.h"
+#include "Research/OwnerRecovery/Mover/OwnerRecoveryMoverPawn.h"
+#include "Research/OwnerRecovery/CMC/OwnerRecoveryCharacter.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -47,12 +47,12 @@
 #include "Research/OwnerRecovery/MovementRecovery/TxAmrObservation.h"
 #endif
 
-bool ULocalRubberbandComparisonSubsystem::IsComparisonMap(const UWorld* W)
+bool UOwnerRecoveryComparisonSubsystem::IsComparisonMap(const UWorld* W)
 {
-    return W && W->WorldType==EWorldType::PIE && W->GetMapName().EndsWith(TEXT("Lv_LocalRubberbandCompare"));
+    return W && W->WorldType==EWorldType::PIE && W->GetMapName().EndsWith(TEXT("Lv_OwnerRecoveryCompare"));
 }
-bool ULocalRubberbandComparisonSubsystem::DoesSupportWorldType(EWorldType::Type Type) const { return Type==EWorldType::PIE; }
-TStatId ULocalRubberbandComparisonSubsystem::GetStatId() const { RETURN_QUICK_DECLARE_CYCLE_STAT(ULocalRubberbandComparisonSubsystem,STATGROUP_Tickables); }
+bool UOwnerRecoveryComparisonSubsystem::DoesSupportWorldType(EWorldType::Type Type) const { return Type==EWorldType::PIE; }
+TStatId UOwnerRecoveryComparisonSubsystem::GetStatId() const { RETURN_QUICK_DECLARE_CYCLE_STAT(UOwnerRecoveryComparisonSubsystem,STATGROUP_Tickables); }
 
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
 namespace
@@ -81,7 +81,7 @@ namespace
         static const TCHAR* Names[]={TEXT("STRAIGHT"),TEXT("START"),TEXT("STOP"),TEXT("TURN90"),TEXT("REVERSE"),TEXT("WALL")}; return Names[P]; }
     FString CaseFile(const TCHAR* Suffix) { return FPaths::Combine(AutoDir,FString::Printf(TEXT("case_%03d_%s.csv"),AutoId,Suffix)); }
     FString RecordSignal(const TCHAR* Suffix) { return FPaths::Combine(AutoDir,FString::Printf(TEXT("case_%03d_%s.flag"),AutoId,Suffix)); }
-    FVector DisplayCenter(ALocalRubberbandMoverPawn* P);
+    FVector DisplayCenter(AOwnerRecoveryMoverPawn* P);
     const TCHAR* InputLabel(const FVector& V) { return V.X>.5?TEXT("W"):V.X<-.5?TEXT("S"):V.Y>.5?TEXT("D"):V.Y<-.5?TEXT("A"):TEXT("NONE"); }
     bool SaveTest(const FString& Data,const FString& Path) { return FFileHelper::SaveStringToFile(Data,*Path,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM); }
     void RecordCase(const TCHAR* Reason,double Start=-1.,double End=-1.,double Speed=0.,double Face=0.,double Radius=0.,double Epoch=-1.,double ActualEnd=-1.,const TCHAR* EndReason=TEXT(""))
@@ -139,7 +139,7 @@ namespace
     void StartTxDemo(bool bABC=false)
     {
         if (!GEditor || bDemoArmed || GEditor->PlayWorld || GEditor->GetPlaySessionRequest().IsSet()) return;
-        const FString Map=TEXT("/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandCompare");
+        const FString Map=TEXT("/Game/Research/OwnerRecovery/Maps/Lv_OwnerRecoveryCompare");
         UWorld* Current=GEditor->GetEditorWorldContext().World();
         if (!Current || Current->GetOutermost()->GetName()!=Map)
         {
@@ -330,7 +330,7 @@ namespace
         for (const FWorldContext& Context:GEngine->GetWorldContexts())
         {
             UWorld* W=Context.World();
-            if (!ULocalRubberbandComparisonSubsystem::IsComparisonMap(W) || W->GetNetMode()!=NM_DedicatedServer) continue;
+            if (!UOwnerRecoveryComparisonSubsystem::IsComparisonMap(W) || W->GetNetMode()!=NM_DedicatedServer) continue;
             if (Server) return nullptr;
             Server=W;
         }
@@ -350,7 +350,7 @@ namespace
     }
 }
 
-void ULocalRubberbandComparisonSubsystem::RegisterTxWorkerStartup()
+void UOwnerRecoveryComparisonSubsystem::RegisterTxWorkerStartup()
 {
     // Only explicit external workers auto-start. Normal editor launches are unchanged.
     if (!FParse::Param(FCommandLine::Get(),TEXT("TxAutoWorker"))) return;
@@ -378,7 +378,7 @@ void ULocalRubberbandComparisonSubsystem::RegisterTxWorkerStartup()
     }),2.f);
 }
 
-bool ULocalRubberbandComparisonSubsystem::SpawnMover(APlayerController* PC)
+bool UOwnerRecoveryComparisonSubsystem::SpawnMover(APlayerController* PC)
 {
     auto* ServerPC=ServerController(PC->GetPawn());
     if (!ServerPC || !ServerPC->GetPawn()) return false;
@@ -405,7 +405,7 @@ bool ULocalRubberbandComparisonSubsystem::SpawnMover(APlayerController* PC)
     APawn* Old=ServerPC->GetPawn(); const bool bOldCollision=Old->GetActorEnableCollision();
     Old->SetActorEnableCollision(false);
     FActorSpawnParameters Params; Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding;
-    auto* New=Server->SpawnActor<ALocalRubberbandMoverPawn>(ALocalRubberbandMoverPawn::StaticClass(),Start->GetActorTransform(),Params);
+    auto* New=Server->SpawnActor<AOwnerRecoveryMoverPawn>(AOwnerRecoveryMoverPawn::StaticClass(),Start->GetActorTransform(),Params);
     if (!New || !New->IsComparisonReady())
     { if (New) New->Destroy(); Old->SetActorEnableCollision(bOldCollision); return false; }
     if (bABCDemo) New->EnableABCIntegration();
@@ -417,19 +417,19 @@ bool ULocalRubberbandComparisonSubsystem::SpawnMover(APlayerController* PC)
     bSpawned=true; SpawnDeadline=FPlatformTime::Seconds()+10.; return true;
 }
 
-void ULocalRubberbandComparisonSubsystem::RestoreNetwork()
+void UOwnerRecoveryComparisonSubsystem::RestoreNetwork()
 {
     if (bBurst && BurstDriver.IsValid()) BurstDriver->SetPacketSimulationSettings(OriginalSettings);
     bBurst=false; BurstDriver.Reset();
 }
 
-bool ULocalRubberbandComparisonSubsystem::StartDemoBurst(UNetDriver* Driver,double Now,double Duration)
+bool UOwnerRecoveryComparisonSubsystem::StartDemoBurst(UNetDriver* Driver,double Now,double Duration)
 {
     if (!Driver || bBurst || bFailed) return false;
     OriginalSettings=Driver->PacketSimulationSettings;
     auto Fault=OriginalSettings; Fault.PktLoss=100; Fault.PktIncomingLoss=0;
     BurstDriver=Driver; bBurst=true; BurstEnd=Now+Duration; LastBurstDuration=Duration;
-    if (auto* P=DemoPawn.Get()) if (auto* Authority=Cast<ALocalRubberbandMoverPawn>(ServerPawn(P)))
+    if (auto* P=DemoPawn.Get()) if (auto* Authority=Cast<AOwnerRecoveryMoverPawn>(ServerPawn(P)))
     { LastBurstGeneration=Authority->GetAmrResult().Generation; LastBurstGap=Authority->GetAmrResult().GapEnd; }
 
     Driver->SetPacketSimulationSettings(Fault);
@@ -439,7 +439,7 @@ bool ULocalRubberbandComparisonSubsystem::StartDemoBurst(UNetDriver* Driver,doub
     return true;
 }
 
-void ULocalRubberbandComparisonSubsystem::OnPostActorTick(UWorld* W,ELevelTick,float Dt)
+void UOwnerRecoveryComparisonSubsystem::OnPostActorTick(UWorld* W,ELevelTick,float Dt)
 {
     if (W!=GetWorld()) return;
     if (bABCObserverReady && ABCObservedPawn.IsValid())
@@ -486,7 +486,7 @@ void ULocalRubberbandComparisonSubsystem::OnPostActorTick(UWorld* W,ELevelTick,f
     if (!bAutoSuite || (bCheckpointVisualize && bAutoStarted && FPlatformTime::Seconds()-AutoStart>=0.)) DrawTrails(P,ServerPawn(P),FPlatformTime::Seconds());
 }
 
-void ULocalRubberbandComparisonSubsystem::DrawTrails(ALocalRubberbandMoverPawn* P,APawn* Server,double Now)
+void UOwnerRecoveryComparisonSubsystem::DrawTrails(AOwnerRecoveryMoverPawn* P,APawn* Server,double Now)
 {
     auto* Root=Cast<UCapsuleComponent>(P->GetRootComponent());
     const auto* Native=P->GetNativeVisualAnchor(); const auto* Display=P->GetDisplayAnchor();
@@ -629,7 +629,7 @@ void ULocalRubberbandComparisonSubsystem::DrawTrails(ALocalRubberbandMoverPawn* 
     DrawDebugString(W,Legend+FVector(0,0,18),TEXT("YELLOW Plan | CYAN Next Velocity | WHITE input switch"),nullptr,FColor::White,0.f,true,1.0f);
     // Actual root/display trails remain in real world coordinates. Yellow is a
     // conditional scheduler look-ahead, not historical replay or a teleport.
-    if (const auto* AMR=Cast<ALocalRubberbandMoverPawn>(Server); AMR && SR && AMR->IsAmrEnabled())
+    if (const auto* AMR=Cast<AOwnerRecoveryMoverPawn>(Server); AMR && SR && AMR->IsAmrEnabled())
     {
         const auto& Result=AMR->GetAmrResult();
         const bool bNewResult=LastBurstDuration==0. || Result.Generation!=LastBurstGeneration || Result.GapEnd!=LastBurstGap;
@@ -678,13 +678,13 @@ namespace
         B->SetCollisionProfileName(TEXT("BlockAll")); B->RegisterComponent();
         A->SetActorLocation(Center); return B->IsRegistered();
     }
-    FVector DisplayCenter(ALocalRubberbandMoverPawn* P)
+    FVector DisplayCenter(AOwnerRecoveryMoverPawn* P)
     {
         return P->GetActorLocation()+P->GetDisplayAnchor()->GetComponentLocation()-P->GetActorTransform().TransformPosition(P->GetVisualBaseLocation());
     }
     FString VecRow(const FVector& V) { return FString::Printf(TEXT("%.6f,%.6f,%.6f"),V.X,V.Y,V.Z); }
 }
-bool ULocalRubberbandComparisonSubsystem::StartAutoCase(ALocalRubberbandMoverPawn* P, ALocalRubberbandMoverPawn* SP)
+bool UOwnerRecoveryComparisonSubsystem::StartAutoCase(AOwnerRecoveryMoverPawn* P, AOwnerRecoveryMoverPawn* SP)
 {
     if (!P || !SP || !P->GetDisplayAnchor() || !P->GetNativeVisualAnchor() || P->GetTxMaxSpeed()<=0.f) return false;
     auto* Capsule=Cast<UCapsuleComponent>(SP->GetRootComponent());
@@ -723,7 +723,7 @@ bool ULocalRubberbandComparisonSubsystem::StartAutoCase(ALocalRubberbandMoverPaw
         UE_LOG(LogTemp,Display,TEXT("[AMR Checkpoint] READY %d/%d | case %03d | start in %.0fs%s"),ManualOrdinal(),ManualTotal(),AutoId,Lead,AutoId==CheckpointFirstId?TEXT(" | START MANUAL RECORDING NOW"):TEXT(""));
     return true;
 }
-void ULocalRubberbandComparisonSubsystem::TickAutoCase(ALocalRubberbandMoverPawn* P,ALocalRubberbandMoverPawn* SP,UNetDriver* Driver,double Now)
+void UOwnerRecoveryComparisonSubsystem::TickAutoCase(AOwnerRecoveryMoverPawn* P,AOwnerRecoveryMoverPawn* SP,UNetDriver* Driver,double Now)
 {
     if (!SP || !Driver || !SP->GetWorld()->GetNetDriver()) { FinishAutoCase(TEXT("missing_peer")); return; }
     if (!bAutoStarted && bAmrSuite && (Now<AmrWarmupUntil || P->IsAmrEnabled()!=AutoAmrEnabled() || SP->IsAmrEnabled()!=AutoAmrEnabled() || P->GetAmrResult().Generation!=SP->GetAmrResult().Generation)) return;
@@ -777,18 +777,18 @@ void ULocalRubberbandComparisonSubsystem::TickAutoCase(ALocalRubberbandMoverPawn
         const auto& R=SP->GetAmrResult();
         const TCHAR* Phase=T<0.?TEXT("PRE-ROLL"):!bAutoLossStarted?TEXT("BEFORE LOSS"):bBurst?TEXT("TX LOSS"):C.loss==0. && T<AutoLossStart+TxCheckpoint::Window(C.condition)?TEXT("NORMAL SHAM"):TEXT("POST LOSS");
         GEngine->AddOnScreenDebugMessage(912341,.25f,bBurst?FColor::Red:FColor::Cyan,
-            FString::Printf(TEXT("Case %03d / %d | %s | %s | %s | TX %.0f ms | repeat %d\nTrial t %.3f s | input %s | FPS %.0f\nRoot-server %.1f cm | Display-server %.1f cm\n%s | debt %.1f cm | magenta server / green display"),AutoId,AutoCount()-1,PatternName(C.pattern),AutoAmrEnabled()?TEXT("AMR ON"):TEXT("NATIVE"),Phase,C.loss*1000.,C.repeat+1,T,InputLabel(AutoIntent),GetWorld()->GetDeltaSeconds()>0.f?1./GetWorld()->GetDeltaSeconds():0.,FVector::Dist(P->GetActorLocation(),SP->GetActorLocation()),FVector::Dist(DisplayCenter(P),SP->GetActorLocation()),ALocalRubberbandMoverPawn::AmrStatusLabel(R.Status),R.RemainingCm));
+            FString::Printf(TEXT("Case %03d / %d | %s | %s | %s | TX %.0f ms | repeat %d\nTrial t %.3f s | input %s | FPS %.0f\nRoot-server %.1f cm | Display-server %.1f cm\n%s | debt %.1f cm | magenta server / green display"),AutoId,AutoCount()-1,PatternName(C.pattern),AutoAmrEnabled()?TEXT("AMR ON"):TEXT("NATIVE"),Phase,C.loss*1000.,C.repeat+1,T,InputLabel(AutoIntent),GetWorld()->GetDeltaSeconds()>0.f?1./GetWorld()->GetDeltaSeconds():0.,FVector::Dist(P->GetActorLocation(),SP->GetActorLocation()),FVector::Dist(DisplayCenter(P),SP->GetActorLocation()),AOwnerRecoveryMoverPawn::AmrStatusLabel(R.Status),R.RemainingCm));
     }
     // Manual mode finishes in post-tick, after recording the final observation.
     if (!bCheckpointManual && T>=(bCheckpointSuite?TxCheckpoint::EndAt+TxCheckpoint::VisualHold(bCheckpointManual):bAmrSuite?16.5:6.5)) FinishAutoCase(TEXT("complete"));
 }
-void ULocalRubberbandComparisonSubsystem::ObserveSynchronization(ALocalRubberbandMoverPawn* P,ALocalRubberbandMoverPawn* SP,double Now)
+void UOwnerRecoveryComparisonSubsystem::ObserveSynchronization(AOwnerRecoveryMoverPawn* P,AOwnerRecoveryMoverPawn* SP,double Now)
 {
     const bool bEligible=P && SP && P->GetDisplayAnchor() && !bBurst;
     bRootSynchronized=TxAmrObservation::Update(Now,bEligible?FVector::Dist(P->GetActorLocation(),SP->GetActorLocation()):0.,bEligible,RootNearSince,RootLastSample);
     bDisplaySynchronized=TxAmrObservation::Update(Now,bEligible?FVector::Dist(DisplayCenter(P),SP->GetActorLocation()):0.,bEligible,DisplayNearSince,DisplayLastSample);
 }
-void ULocalRubberbandComparisonSubsystem::SampleAutoCase(ALocalRubberbandMoverPawn* P,ALocalRubberbandMoverPawn* SP,double Now,float Dt)
+void UOwnerRecoveryComparisonSubsystem::SampleAutoCase(AOwnerRecoveryMoverPawn* P,AOwnerRecoveryMoverPawn* SP,double Now,float Dt)
 {
     const FVector Native=P->GetActorLocation()+P->GetNativeVisualAnchor()->GetComponentLocation()-P->GetActorTransform().TransformPosition(P->GetVisualBaseLocation());
     AutoRows+=FString::Printf(TEXT("%.6f,%.6f,%d,%s,%d,%d,%u,%u,%u,%.6f,%.6f,"),Now-AutoStart,Dt,int(bBurst),P->GetRecoveryLabel(),int(P->GetTxIsolated()),int(P->GetTxFallback()),P->GetTxProduced(),P->GetTxConsumed(),SP->GetTxConsumed(),AutoIntent.X,AutoIntent.Y)+VecRow(P->GetActorLocation())+TEXT(",")+VecRow(Native)+TEXT(",")+VecRow(DisplayCenter(P))+TEXT(",")+VecRow(SP->GetActorLocation())+TEXT(",")+VecRow(P->GetVelocity());
@@ -807,7 +807,7 @@ void ULocalRubberbandComparisonSubsystem::SampleAutoCase(ALocalRubberbandMoverPa
     }
     AutoRows+=TEXT("\n");
 }
-void ULocalRubberbandComparisonSubsystem::FinishAutoCase(const TCHAR* Reason,const TCHAR* EndReason,double ActualEnd)
+void UOwnerRecoveryComparisonSubsystem::FinishAutoCase(const TCHAR* Reason,const TCHAR* EndReason,double ActualEnd)
 {
     RestoreNetwork();
     auto* P=DemoPawn.Get(); auto* SP=AutoServer.Get();
@@ -818,20 +818,20 @@ void ULocalRubberbandComparisonSubsystem::FinishAutoCase(const TCHAR* Reason,con
     if (GEditor) GEditor->RequestEndPlayMap();
 }
 
-void ULocalRubberbandComparisonSubsystem::RestoreABCObserverNetwork()
+void UOwnerRecoveryComparisonSubsystem::RestoreABCObserverNetwork()
 {
     if (bABCObserverJitter && ABCObserverDriver.IsValid()) ABCObserverDriver->SetPacketSimulationSettings(ABCObserverOriginal);
     bABCObserverJitter=false; ABCObserverDriver.Reset();
 }
 
-void ULocalRubberbandComparisonSubsystem::TickABCObserver(APlayerController* PC,double Now)
+void UOwnerRecoveryComparisonSubsystem::TickABCObserver(APlayerController* PC,double Now)
 {
     auto* W=GetWorld();
     auto* Target=ABCObservedPawn.Get();
     if (!Target)
     {
         if (bABCObserverReady) { RestoreABCObserverNetwork(); bABCObserverClaimed=false; if (GEditor) GEditor->RequestEndPlayMap(); return; }
-        for (TActorIterator<ALocalRubberbandMoverPawn> It(W); It; ++It)
+        for (TActorIterator<AOwnerRecoveryMoverPawn> It(W); It; ++It)
             if (It->IsABCIntegration() && It->IsComparisonReady() && It->GetLocalRole()==ROLE_SimulatedProxy) { Target=*It; break; }
         if (!Target) return;
         ABCObservedPawn=Target;
@@ -849,7 +849,7 @@ void ULocalRubberbandComparisonSubsystem::TickABCObserver(APlayerController* PC,
         if (ObserverServerPC)
         {
             APawn* Old=ObserverServerPC->GetPawn();
-            if (Old && !Cast<ALocalRubberbandCharacter>(Old)) { Cam->Destroy(); if (GEditor) GEditor->RequestEndPlayMap(); return; }
+            if (Old && !Cast<AOwnerRecoveryCharacter>(Old)) { Cam->Destroy(); if (GEditor) GEditor->RequestEndPlayMap(); return; }
             ObserverServerPC->UnPossess();
             if (Old) Old->Destroy();
         }
@@ -894,7 +894,7 @@ void ULocalRubberbandComparisonSubsystem::TickABCObserver(APlayerController* PC,
     (void)Now;
 }
 
-void ULocalRubberbandComparisonSubsystem::SampleABC(ALocalRubberbandMoverPawn* P,bool bObserver,double Now)
+void UOwnerRecoveryComparisonSubsystem::SampleABC(AOwnerRecoveryMoverPawn* P,bool bObserver,double Now)
 {
     if (!P || ABCSamplePath.IsEmpty() || ABCSampleCount>=120000 || !P->GetDisplayAnchor() || !P->GetNativeVisualAnchor()) return;
     const auto Root=P->GetActorLocation(),Native=P->GetNativeVisualAnchor()->GetComponentLocation(),Display=P->GetDisplayAnchor()->GetComponentLocation();
@@ -903,7 +903,7 @@ void ULocalRubberbandComparisonSubsystem::SampleABC(ALocalRubberbandMoverPawn* P
     ABCPreviousSample=Now; ABCPreviousDisplay=Display;
     const auto& S=P->GetABCSample();
     // Read-only same-process ground truth; never fed into movement or C filtering.
-    auto* Authority=bObserver?nullptr:Cast<ALocalRubberbandMoverPawn>(ServerPawn(P));
+    auto* Authority=bObserver?nullptr:Cast<AOwnerRecoveryMoverPawn>(ServerPawn(P));
     const FVector ServerRoot=Authority?Authority->GetActorLocation():FVector::ZeroVector;
     ABCSampleRows+=FString::Printf(TEXT("%.6f,%s,%d,%d,%d,%u,%.4f,%.6f,%d,%d,%d,%d,%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%d,%.4f,%d,%d\n"),
         Now,bObserver?TEXT("observer"):TEXT("owner"),bObserver?-1:int32(P->IsABCWalkRequested()),int32(S.bHasWalkState),int32(S.bWalk),S.Sequence,S.IntentMagnitude,S.ServerStamp,
@@ -917,10 +917,10 @@ void ULocalRubberbandComparisonSubsystem::SampleABC(ALocalRubberbandMoverPawn* P
 }
 
 #else
-void ULocalRubberbandComparisonSubsystem::RegisterTxWorkerStartup() {}
+void UOwnerRecoveryComparisonSubsystem::RegisterTxWorkerStartup() {}
 #endif
 
-void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
+void UOwnerRecoveryComparisonSubsystem::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
@@ -939,11 +939,11 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     if (!P || !P->IsLocallyControlled() || P->GetLocalRole()!=ROLE_AutonomousProxy)
     { RestoreNetwork(); return; }
     if (bABCDemo && !ABCOwnerWorld.IsValid()) ABCOwnerWorld=W;
-    auto* MP=Cast<ALocalRubberbandMoverPawn>(P);
+    auto* MP=Cast<AOwnerRecoveryMoverPawn>(P);
     if (!bReady)
     {
         if (bSpawned && Now>=SpawnDeadline) { if (GEditor) GEditor->RequestEndPlayMap(); return; }
-        if (!MP) { if (!bSpawned && Cast<ALocalRubberbandCharacter>(P)) SpawnMover(PC); return; }
+        if (!MP) { if (!bSpawned && Cast<AOwnerRecoveryCharacter>(P)) SpawnMover(PC); return; }
         if (!MP->IsComparisonReady() || !ServerPawn(MP) || (bABCDemo && !MP->IsABCIntegration())) return;
         if (!bMappingsRestored)
         {
@@ -959,7 +959,7 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
         MP->SetDemoCameraPreset(CameraPreset); MP->UseNativeWhenAmrOff(!bAutoSuite || bCheckpointSuite); DemoPawn=MP;
         const int32 Configured=TxDemoSeed.GetValueOnGameThread();
         Random.Initialize(Configured==-1?static_cast<int32>(GetTypeHash(FGuid::NewGuid())&0x7fffffffU):Configured);
-        if (auto* Authority=Cast<ALocalRubberbandMoverPawn>(ServerPawn(MP)))
+        if (auto* Authority=Cast<AOwnerRecoveryMoverPawn>(ServerPawn(MP)))
             Authority->SetAmrDemoEnabled(!bAutoSuite || AutoAmrEnabled());
         AmrWarmupUntil=Now+.65;
         Schedule(Now); bReady=true; bDemoClaimed=true;
@@ -972,7 +972,7 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     if (!MP || DemoPawn.Get()!=MP) { RestoreNetwork(); bFailed=true; bReady=false; if (GEditor) GEditor->RequestEndPlayMap(); return; }
     if (bAutoSuite)
     {
-        if (!bCaseDone) TickAutoCase(MP,Cast<ALocalRubberbandMoverPawn>(ServerPawn(MP)),W->GetNetDriver(),Now);
+        if (!bCaseDone) TickAutoCase(MP,Cast<AOwnerRecoveryMoverPawn>(ServerPawn(MP)),W->GetNetDriver(),Now);
         return;
     }
     const bool bC=PC->IsInputKeyDown(EKeys::C);
@@ -984,7 +984,7 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     auto* Driver=W->GetNetDriver(); APawn* SP=ServerPawn(MP); auto* SD=SP?SP->GetWorld()->GetNetDriver():nullptr;
     if (!Driver || !SD || Driver->PacketSimulationSettings.PktLoss!=(bBurst?100:0) || Driver->PacketSimulationSettings.PktIncomingLoss!=0 || SD->PacketSimulationSettings.PktLoss!=0 || SD->PacketSimulationSettings.PktIncomingLoss!=0)
     { RestoreNetwork(); bFailed=true; }
-    auto* Authority=Cast<ALocalRubberbandMoverPawn>(SP);
+    auto* Authority=Cast<AOwnerRecoveryMoverPawn>(SP);
     const bool bF=PC->IsInputKeyDown(EKeys::F), bG=PC->IsInputKeyDown(EKeys::G);
     const bool bM=PC->IsInputKeyDown(EKeys::M), bR=PC->IsInputKeyDown(EKeys::R);
     if (bR && !bPrevR) { bAutoFaults=!bAutoFaults; Schedule(Now); }
@@ -1032,7 +1032,7 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
             FString AmrStatus=Authority->IsAmrEnabled()? (bNoNewGap?
                 FString::Printf(TEXT("AMR ON | %s | No new native sequence gap observed since last burst"),bCanInject?TEXT("Ready for F/G"):TEXT("Busy / warming up")) :
                 FString::Printf(TEXT("AMR ON | %s | %s\nGap end %u | missing %d | validated %d | server window %d frames\nHistorical delta %.1f cm | model error %.1f cm"),
-                    bCanInject?TEXT("Ready for F/G"):TEXT("Busy / warming up"),ALocalRubberbandMoverPawn::AmrStatusLabel(Result.Status),Result.GapEnd,Result.Missing,Result.Replaced,Result.WindowFrames,Result.CorrectionCm,Result.ModelErrorCm)):
+                    bCanInject?TEXT("Ready for F/G"):TEXT("Busy / warming up"),AOwnerRecoveryMoverPawn::AmrStatusLabel(Result.Status),Result.GapEnd,Result.Missing,Result.Replaced,Result.WindowFrames,Result.CorrectionCm,Result.ModelErrorCm)):
                 FString(TEXT("AMR OFF | Native Mover (M to enable)"));
             if (Authority->IsAmrEnabled() && !bNoNewGap)
             {
@@ -1048,15 +1048,15 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
 #endif
 }
 
-void ULocalRubberbandComparisonSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+void UOwnerRecoveryComparisonSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
     if (GetWorld() && GetWorld()->WorldType==EWorldType::PIE)
-        PostTickHandle=FWorldDelegates::OnWorldPostActorTick.AddUObject(this,&ULocalRubberbandComparisonSubsystem::OnPostActorTick);
+        PostTickHandle=FWorldDelegates::OnWorldPostActorTick.AddUObject(this,&UOwnerRecoveryComparisonSubsystem::OnPostActorTick);
 #endif
 }
-void ULocalRubberbandComparisonSubsystem::Deinitialize()
+void UOwnerRecoveryComparisonSubsystem::Deinitialize()
 {
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
     RestoreNetwork(); RestoreABCObserverNetwork(); FWorldDelegates::OnWorldPostActorTick.Remove(PostTickHandle);

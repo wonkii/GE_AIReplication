@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Research/ObserverSmoothing/CMC/RubberbandMovementComponent.h"
+#include "Research/ObserverSmoothing/CMC/ObserverSmoothingMovementComponent.h"
 #include "ObservedPlayerMovementComponent.generated.h"
 
 enum class ERubberBandingReplay : uint8 { Standard, Turn90, Turn180, StateTransition };
@@ -8,7 +8,7 @@ enum class EOwnerTestSpeedMode : uint8 { Off, Baseline, Improved };
 enum class EManualSprintMode : uint8 { Off, SeparateRpc, MoveData };
 
 UCLASS()
-class UObservedPlayerMovementComponent : public URubberbandMovementComponent
+class UObservedPlayerMovementComponent : public UObserverSmoothingMovementComponent
 {
 	GENERATED_BODY()
 

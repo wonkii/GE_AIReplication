@@ -1,5 +1,5 @@
-#include "LocalRubberbandMoverPawn.h"
-#include "Research/OwnerRecovery/CMC/LocalRubberbandCharacter.h"
+#include "OwnerRecoveryMoverPawn.h"
+#include "Research/OwnerRecovery/CMC/OwnerRecoveryCharacter.h"
 #include "Research/OwnerRecovery/Core/TxInputSequence.h"
 #include "Research/Integration/Mover/ABCWalkInput.h"
 #include "Net/UnrealNetwork.h"
@@ -63,7 +63,7 @@ namespace
     }
 }
 
-ALocalRubberbandMoverPawn::ALocalRubberbandMoverPawn()
+AOwnerRecoveryMoverPawn::AOwnerRecoveryMoverPawn()
 {
     bReplicates=true;
     SetReplicateMovement(false); // Network Prediction owns transform replication.
@@ -106,13 +106,13 @@ ALocalRubberbandMoverPawn::ALocalRubberbandMoverPawn()
     }
 }
 
-void ALocalRubberbandMoverPawn::PostInitializeComponents()
+void AOwnerRecoveryMoverPawn::PostInitializeComponents()
 {
     Super::PostInitializeComponents();
     if (!GetWorld() || !GetWorld()->IsGameWorld()) return;
-    // Same class used by BP_LocalRubberbandGameMode in the comparison map.
-    auto* RefClass=LoadClass<ALocalRubberbandCharacter>(nullptr,TEXT("/Game/Research/OwnerRecovery/Blueprints/BP_LocalRubberbandCharacter_Clean.BP_LocalRubberbandCharacter_Clean_C"));
-    const auto* Ref=RefClass ? RefClass->GetDefaultObject<ALocalRubberbandCharacter>() : nullptr;
+    // Same class used by BP_OwnerRecoveryGameMode in the comparison map.
+    auto* RefClass=LoadClass<AOwnerRecoveryCharacter>(nullptr,TEXT("/Game/Research/OwnerRecovery/Blueprints/BP_OwnerRecoveryCharacter_Clean.BP_OwnerRecoveryCharacter_Clean_C"));
+    const auto* Ref=RefClass ? RefClass->GetDefaultObject<AOwnerRecoveryCharacter>() : nullptr;
     if (!Ref) { UE_LOG(LogTemp,Error,TEXT("[LRB Parity] CMC reference unavailable")); return; }
     const auto* C=Ref->GetCharacterMovement();
     const auto* RC=Ref->GetCapsuleComponent();
@@ -162,7 +162,7 @@ void ALocalRubberbandMoverPawn::PostInitializeComponents()
     }
     VisualBaseLocation=NativeVisualAnchor->GetRelativeLocation();
     VisualBaseRotation=NativeVisualAnchor->GetRelativeRotation().Quaternion();
-    Mover->OnPreSimulationTick.AddUniqueDynamic(this,&ALocalRubberbandMoverPawn::ObserveServerInput);
+    Mover->OnPreSimulationTick.AddUniqueDynamic(this,&AOwnerRecoveryMoverPawn::ObserveServerInput);
     Settings=FindLegacySettings(Mover);
     if (!Settings || Settings->HasAnyFlags(RF_ClassDefaultObject|RF_ArchetypeObject) || !Settings->IsIn(Mover))
     { UE_LOG(LogTemp,Error,TEXT("[LRB Parity] Instance movement settings unavailable")); return; }
@@ -176,29 +176,29 @@ void ALocalRubberbandMoverPawn::PostInitializeComponents()
     UE_LOG(LogTemp,Display,TEXT("[LRB Parity] %s ready=%d speed=%.1f accel=%.1f brake=%.1f friction=%.1f turn=%.1f camera=%.1f fov=%.1f"),*GetName(),bReady,Settings->MaxSpeed,Settings->Acceleration,Settings->Deceleration,Settings->GroundFriction,Settings->TurningRate,CameraBoom->TargetArmLength,FollowCamera->FieldOfView);
 }
 
-void ALocalRubberbandMoverPawn::SetupPlayerInputComponent(UInputComponent* Input)
+void AOwnerRecoveryMoverPawn::SetupPlayerInputComponent(UInputComponent* Input)
 {
     Super::SetupPlayerInputComponent(Input);
     if (auto* E=Cast<UEnhancedInputComponent>(Input))
     {
-        if (MoveAction) { E->BindAction(MoveAction,ETriggerEvent::Triggered,this,&ALocalRubberbandMoverPawn::Move); E->BindAction(MoveAction,ETriggerEvent::Completed,this,&ALocalRubberbandMoverPawn::StopMove); E->BindAction(MoveAction,ETriggerEvent::Canceled,this,&ALocalRubberbandMoverPawn::StopMove); }
-        if (LookAction) E->BindAction(LookAction,ETriggerEvent::Triggered,this,&ALocalRubberbandMoverPawn::Look);
-        if (MouseLookAction && MouseLookAction!=LookAction) E->BindAction(MouseLookAction,ETriggerEvent::Triggered,this,&ALocalRubberbandMoverPawn::Look);
-        if (JumpAction) { E->BindAction(JumpAction,ETriggerEvent::Started,this,&ALocalRubberbandMoverPawn::JumpPressed); E->BindAction(JumpAction,ETriggerEvent::Completed,this,&ALocalRubberbandMoverPawn::JumpReleased); E->BindAction(JumpAction,ETriggerEvent::Canceled,this,&ALocalRubberbandMoverPawn::JumpReleased); }
+        if (MoveAction) { E->BindAction(MoveAction,ETriggerEvent::Triggered,this,&AOwnerRecoveryMoverPawn::Move); E->BindAction(MoveAction,ETriggerEvent::Completed,this,&AOwnerRecoveryMoverPawn::StopMove); E->BindAction(MoveAction,ETriggerEvent::Canceled,this,&AOwnerRecoveryMoverPawn::StopMove); }
+        if (LookAction) E->BindAction(LookAction,ETriggerEvent::Triggered,this,&AOwnerRecoveryMoverPawn::Look);
+        if (MouseLookAction && MouseLookAction!=LookAction) E->BindAction(MouseLookAction,ETriggerEvent::Triggered,this,&AOwnerRecoveryMoverPawn::Look);
+        if (JumpAction) { E->BindAction(JumpAction,ETriggerEvent::Started,this,&AOwnerRecoveryMoverPawn::JumpPressed); E->BindAction(JumpAction,ETriggerEvent::Completed,this,&AOwnerRecoveryMoverPawn::JumpReleased); E->BindAction(JumpAction,ETriggerEvent::Canceled,this,&AOwnerRecoveryMoverPawn::JumpReleased); }
     }
 }
-void ALocalRubberbandMoverPawn::Move(const FInputActionValue& V) { MoveAxes=V.Get<FVector2D>(); }
-void ALocalRubberbandMoverPawn::StopMove(const FInputActionValue&) { MoveAxes=FVector2D::ZeroVector; }
-void ALocalRubberbandMoverPawn::Look(const FInputActionValue& V) { const auto A=V.Get<FVector2D>(); AddControllerYawInput(A.X); AddControllerPitchInput(A.Y); }
-void ALocalRubberbandMoverPawn::JumpPressed(const FInputActionValue&)
+void AOwnerRecoveryMoverPawn::Move(const FInputActionValue& V) { MoveAxes=V.Get<FVector2D>(); }
+void AOwnerRecoveryMoverPawn::StopMove(const FInputActionValue&) { MoveAxes=FVector2D::ZeroVector; }
+void AOwnerRecoveryMoverPawn::Look(const FInputActionValue& V) { const auto A=V.Get<FVector2D>(); AddControllerYawInput(A.X); AddControllerPitchInput(A.Y); }
+void AOwnerRecoveryMoverPawn::JumpPressed(const FInputActionValue&)
 {
 #if WITH_EDITOR
     if (bTestInput) return;
 #endif
     bJumpHeld=bJumpEdge=true;
 }
-void ALocalRubberbandMoverPawn::JumpReleased(const FInputActionValue&) { bJumpHeld=false; }
-FVector ALocalRubberbandMoverPawn::GetMoveIntent() const
+void AOwnerRecoveryMoverPawn::JumpReleased(const FInputActionValue&) { bJumpHeld=false; }
+FVector AOwnerRecoveryMoverPawn::GetMoveIntent() const
 {
     if (!IsLocallyControlled() || !GetController()) return FVector::ZeroVector;
 #if WITH_EDITOR
@@ -213,7 +213,7 @@ FVector ALocalRubberbandMoverPawn::GetMoveIntent() const
     }
     return Raw;
 }
-void ALocalRubberbandMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& Cmd)
+void AOwnerRecoveryMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& Cmd)
 {
     auto& Input=Cmd.InputCollection.FindOrAddMutableDataByType<FCharacterDefaultInputs>();
     const bool bLocal=IsLocallyControlled() && GetController();
@@ -237,7 +237,7 @@ void ALocalRubberbandMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMo
     if (bLocal && GetLocalRole()==ROLE_AutonomousProxy && IsAmrEnabled())
         RecordAmrInput(ProducedInputSequence,Intent,Input.bIsJumpPressed||Input.bIsJumpJustPressed);
 }
-FVector ALocalRubberbandMoverPawn::GetVelocity() const
+FVector AOwnerRecoveryMoverPawn::GetVelocity() const
 {
     // Public Blueprint getter, no dependency on a MinimalAPI native export.
     if (Mover)
@@ -248,7 +248,7 @@ FVector ALocalRubberbandMoverPawn::GetVelocity() const
         }
     return FVector::ZeroVector;
 }
-void ALocalRubberbandMoverPawn::Tick(float DeltaSeconds)
+void AOwnerRecoveryMoverPawn::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
     UpdateRecoveryPresentation(DeltaSeconds);
@@ -266,7 +266,7 @@ void ALocalRubberbandMoverPawn::Tick(float DeltaSeconds)
     }
 }
 
-bool ALocalRubberbandMoverPawn::SetDemoCameraPreset(int32 Preset)
+bool AOwnerRecoveryMoverPawn::SetDemoCameraPreset(int32 Preset)
 {
     if (!CameraBoom || !FollowCamera || Preset<1 || Preset>3) return false;
     if (!IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy) return false;
@@ -286,20 +286,20 @@ bool ALocalRubberbandMoverPawn::SetDemoCameraPreset(int32 Preset)
     return true;
 }
 
-USceneComponent* ALocalRubberbandMoverPawn::GetNativeVisualAnchor() const { return NativeVisualAnchor.Get(); }
-USceneComponent* ALocalRubberbandMoverPawn::GetDisplayAnchor() const { return MitigationVisualAnchor.Get(); }
+USceneComponent* AOwnerRecoveryMoverPawn::GetNativeVisualAnchor() const { return NativeVisualAnchor.Get(); }
+USceneComponent* AOwnerRecoveryMoverPawn::GetDisplayAnchor() const { return MitigationVisualAnchor.Get(); }
 
-void ALocalRubberbandMoverPawn::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+void AOwnerRecoveryMoverPawn::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-    DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,ConsumedInputSequence,COND_OwnerOnly);
-    DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,AmrGeneration,COND_OwnerOnly);
-    DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,AmrResult,COND_OwnerOnly);
-    DOREPLIFETIME(ALocalRubberbandMoverPawn,bABCIntegration);
-    DOREPLIFETIME(ALocalRubberbandMoverPawn,ABCSample);
+    DOREPLIFETIME_CONDITION(AOwnerRecoveryMoverPawn,ConsumedInputSequence,COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(AOwnerRecoveryMoverPawn,AmrGeneration,COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(AOwnerRecoveryMoverPawn,AmrResult,COND_OwnerOnly);
+    DOREPLIFETIME(AOwnerRecoveryMoverPawn,bABCIntegration);
+    DOREPLIFETIME(AOwnerRecoveryMoverPawn,ABCSample);
 }
 
-void ALocalRubberbandMoverPawn::ObserveServerInput(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd)
+void AOwnerRecoveryMoverPawn::ObserveServerInput(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd)
 {
     if (!HasAuthority() || Step.bIsResimulating) return;
 #if WITH_EDITOR
@@ -319,16 +319,16 @@ void ALocalRubberbandMoverPawn::ObserveServerInput(const FMoverTimeStep& Step,co
         if (Marker->Sequence!=0 && TxRecovery::IsNewer(Marker->Sequence,ConsumedInputSequence)) ConsumedInputSequence=Marker->Sequence;
 }
 
-void ALocalRubberbandMoverPawn::EndPlay(const EEndPlayReason::Type Reason)
+void AOwnerRecoveryMoverPawn::EndPlay(const EEndPlayReason::Type Reason)
 {
     if (Mover)
     {
-        Mover->OnPreSimulationTick.RemoveDynamic(this,&ALocalRubberbandMoverPawn::ObserveServerInput);
+        Mover->OnPreSimulationTick.RemoveDynamic(this,&AOwnerRecoveryMoverPawn::ObserveServerInput);
     }
     Super::EndPlay(Reason);
 }
 
-const TCHAR* ALocalRubberbandMoverPawn::GetRecoveryLabel() const
+const TCHAR* AOwnerRecoveryMoverPawn::GetRecoveryLabel() const
 {
     if (bSafetyFallback && Recovery.phase!=TxRecovery::Phase::Normal) return TEXT("Safety fallback");
     switch(Recovery.phase)
@@ -339,7 +339,7 @@ const TCHAR* ALocalRubberbandMoverPawn::GetRecoveryLabel() const
     }
 }
 
-void ALocalRubberbandMoverPawn::FollowNativePresentation(const FVector& Native,const FVector& Velocity)
+void AOwnerRecoveryMoverPawn::FollowNativePresentation(const FVector& Native,const FVector& Velocity)
 {
     if (bIsolated)
     {
@@ -354,7 +354,7 @@ void ALocalRubberbandMoverPawn::FollowNativePresentation(const FVector& Native,c
     bPresentationInitialized=true;
 }
 
-bool ALocalRubberbandMoverPawn::IsDisplayPositionSafe(const FVector& Candidate,const FVector& NativeBase) const
+bool AOwnerRecoveryMoverPawn::IsDisplayPositionSafe(const FVector& Candidate,const FVector& NativeBase) const
 {
     // The speculative mesh must not cross a blocker or leave the supported flat-ground space.
     // This is a conservative presentation guard, never a change to authoritative collision.
@@ -378,7 +378,7 @@ bool ALocalRubberbandMoverPawn::IsDisplayPositionSafe(const FVector& Candidate,c
         && !Hit.bStartPenetrating && Hit.ImpactNormal.Z>=Settings->MaxWalkSlopeCosine;
 }
 
-void ALocalRubberbandMoverPawn::UpdateRecoveryPresentation(float Dt)
+void AOwnerRecoveryMoverPawn::UpdateRecoveryPresentation(float Dt)
 {
     AmrClientPlanVelocity=FVector::ZeroVector;
     if (!bReady) return;
@@ -506,5 +506,5 @@ void ALocalRubberbandMoverPawn::UpdateRecoveryPresentation(float Dt)
 }
 
 #if WITH_EDITOR
-float ALocalRubberbandMoverPawn::GetTxMaxSpeed() const { return Settings?Settings->MaxSpeed:0.f; }
+float AOwnerRecoveryMoverPawn::GetTxMaxSpeed() const { return Settings?Settings->MaxSpeed:0.f; }
 #endif

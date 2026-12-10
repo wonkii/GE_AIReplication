@@ -18,7 +18,7 @@ $env:uebp_FinalLogFolder = $env:uebp_LogFolder
 try {
 & $uat BuildCookRun "-project=$projectFile" -noP4 -platform=Win64 -clientconfig=Development `
     -build -cook -stage -pak -package -archive "-archivedirectory=$OutputDirectory" `
-    '-map=/Game/Research/StateSync/Maps/Lv_Jang+/Game/Gameplay/Framework/Maps/Lvl_ThirdPerson+/Game/Research/SharpMovement/Maps/SharpMovementExperiment+/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberband+/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandCompare+/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandManual+/Game/Research/ObserverSmoothing/Maps/Lv_Rubberband+/Game/Research/RootMotion/Maps/Lv_HitWallTest' `
+    '-map=/Game/Research/StateSync/Maps/Lv_Jang+/Game/Gameplay/Framework/Maps/Lvl_ThirdPerson+/Game/Research/SharpMovement/Maps/SharpMovementExperiment+/Game/Research/OwnerRecovery/Maps/Lv_OwnerRecovery+/Game/Research/OwnerRecovery/Maps/Lv_OwnerRecoveryCompare+/Game/Research/OwnerRecovery/Maps/Lv_OwnerRecoveryManual+/Game/Research/ObserverSmoothing/Maps/Lv_ObserverSmoothing+/Game/Research/RootMotion/Maps/Lv_HitWallTest' `
     '-ubtargs=-NoUBA -NoXGE -MaxParallelActions=2' -unattended -utf8output 2>&1 | Tee-Object -FilePath (Join-Path $OutputDirectory 'package.log')
 $packageExitCode = $LASTEXITCODE
 }

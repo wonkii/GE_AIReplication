@@ -4,7 +4,7 @@
 
 - Windows, UE 5.8, 호환 Visual Studio C++/Windows SDK. 프로젝트 플러그인은 `GE_AIReplication.uproject` 참고.
 - ZIP을 새로운 짧은 경로에 풀고, 프로젝트 파일을 재생성한다. `GE_AIReplicationEditor Win64 Development` 빌드를 성공시킨다.
-- `BP_RubberbandCharacter`와 주요 연구 Blueprint의 Compile 상태를 확인한다. v3.2에서 Content 파일 바이트는 유지했지만 v3.1 이전의 참조 복구와 v3.2 소스 구조 변경에 대한 회귀 검증이 남아 있다.
+- `BP_ObserverSmoothingCharacter`와 주요 연구 Blueprint의 Compile 상태를 확인한다. 이름 변경 후 기존 참조의 리다이렉트와 Blueprint 컴파일 상태를 확인한다.
 
 ## 통합 데모
 

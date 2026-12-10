@@ -348,6 +348,8 @@
 | `Scripts/Testing/test_tx_checkpoint_plan.cpp` | `Tools/Tests/Movement/test_tx_checkpoint_plan.cpp` | 이동 |
 | `Scripts/VerifyM0Assets.py` | `Scripts/Editor/AssetSetup/VerifyM0Assets.py` | 이동 |
 
+이 표는 v3 이전 당시의 경로 기록이다. `CreateRubberbandGhostMaterial.py`, `GenerateM0Assets.py`, `VerifyM0Assets.py`는 생성 에셋을 버전 관리에 포함한 뒤 2026-12-10에 제거했다.
+
 ### Tools (2개)
 
 | 기존 경로 | 제안 경로 | 처리 |

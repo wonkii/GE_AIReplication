@@ -1,4 +1,4 @@
-#include "LocalRubberbandMoverPawn.h"
+#include "OwnerRecoveryMoverPawn.h"
 #include "Research/OwnerRecovery/Core/TxInputSequence.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
@@ -39,7 +39,7 @@ namespace
     { return Status!=ETxAmrStatus::Idle && Status!=ETxAmrStatus::AwaitingHistory && Status!=ETxAmrStatus::Queued; }
 }
 
-const TCHAR* ALocalRubberbandMoverPawn::AmrStatusLabel(ETxAmrStatus S)
+const TCHAR* AOwnerRecoveryMoverPawn::AmrStatusLabel(ETxAmrStatus S)
 {
     switch(S)
     {
@@ -57,11 +57,11 @@ const TCHAR* ALocalRubberbandMoverPawn::AmrStatusLabel(ETxAmrStatus S)
     }
 }
 
-void ALocalRubberbandMoverPawn::SetAmrDemoEnabled(bool bEnable)
+void AOwnerRecoveryMoverPawn::SetAmrDemoEnabled(bool bEnable)
 {
 #if WITH_EDITOR
     if (!HasAuthority() || !GetWorld() || GetWorld()->WorldType!=EWorldType::PIE ||
-        !GetWorld()->GetMapName().EndsWith(TEXT("Lv_LocalRubberbandCompare")) ||
+        !GetWorld()->GetMapName().EndsWith(TEXT("Lv_OwnerRecoveryCompare")) ||
         IsLocallyControlled() || bEnable==IsAmrEnabled() || IsAmrBusy()) return;
     if (bEnable) BindAmrMovement();
     ++AmrGeneration; // odd = enabled; reject packets from previous generations
@@ -75,7 +75,7 @@ void ALocalRubberbandMoverPawn::SetAmrDemoEnabled(bool bEnable)
 #endif
 }
 
-void ALocalRubberbandMoverPawn::RecordAmrInput(uint32 Sequence,const FVector& Intent,bool bJump)
+void AOwnerRecoveryMoverPawn::RecordAmrInput(uint32 Sequence,const FVector& Intent,bool bJump)
 {
     if (AmrClientGeneration!=AmrGeneration)
     {
@@ -89,7 +89,7 @@ void ALocalRubberbandMoverPawn::RecordAmrInput(uint32 Sequence,const FVector& In
     AmrClientHistory.Add({Sequence,I});
 }
 
-void ALocalRubberbandMoverPawn::SendAmrHistory()
+void AOwnerRecoveryMoverPawn::SendAmrHistory()
 {
     if (!bReady || !IsAmrEnabled() || !IsLocallyControlled() || GetLocalRole()!=ROLE_AutonomousProxy ||
         AmrClientGeneration!=AmrGeneration || AmrClientHistory.IsEmpty()) return;
@@ -108,7 +108,7 @@ void ALocalRubberbandMoverPawn::SendAmrHistory()
     ServerSubmitAmrHistory(AmrGeneration,First,Packed);
 }
 
-void ALocalRubberbandMoverPawn::ServerSubmitAmrHistory_Implementation(uint32 Generation,uint32 First,const TArray<uint8>& Packed)
+void AOwnerRecoveryMoverPawn::ServerSubmitAmrHistory_Implementation(uint32 Generation,uint32 First,const TArray<uint8>& Packed)
 {
     // Unreliable compact history: max 540 bytes of intent data, never a client position,
     // velocity, duration or teleport target. No reliable head-of-line backlog.
@@ -133,21 +133,21 @@ void ALocalRubberbandMoverPawn::ServerSubmitAmrHistory_Implementation(uint32 Gen
     AmrReceivedHistory=MoveTemp(Decoded);
 }
 
-const FTxAmrFrame* ALocalRubberbandMoverPawn::FindAmrFrame(int32 Frame) const
+const FTxAmrFrame* AOwnerRecoveryMoverPawn::FindAmrFrame(int32 Frame) const
 {
     if (AmrLedger.IsEmpty()) return nullptr;
     const int64 Index=static_cast<int64>(Frame)-AmrLedger[0].Frame;
     return Index>=0 && Index<AmrLedger.Num() && AmrLedger[static_cast<int32>(Index)].Frame==Frame
         ? &AmrLedger[static_cast<int32>(Index)]:nullptr;
 }
-const FTxAmrSample* ALocalRubberbandMoverPawn::FindAmrSample(uint32 Sequence) const
+const FTxAmrSample* AOwnerRecoveryMoverPawn::FindAmrSample(uint32 Sequence) const
 {
     if (AmrReceivedHistory.IsEmpty() || Sequence<AmrReceivedHistory[0].Sequence) return nullptr;
     const uint32 Index=Sequence-AmrReceivedHistory[0].Sequence;
     return Index<static_cast<uint32>(AmrReceivedHistory.Num())?&AmrReceivedHistory[static_cast<int32>(Index)]:nullptr;
 }
 
-void ALocalRubberbandMoverPawn::FinishAmr(ETxAmrStatus Status)
+void AOwnerRecoveryMoverPawn::FinishAmr(ETxAmrStatus Status)
 {
     AmrResult.Status=Status;
     if (IsTerminal(Status)) { AmrDebt.Reset(); AmrPendingFrame=INDEX_NONE; AmrResult.Preview.Reset(); }
@@ -161,7 +161,7 @@ void ALocalRubberbandMoverPawn::FinishAmr(ETxAmrStatus Status)
     }
 }
 
-void ALocalRubberbandMoverPawn::ObserveAmrFrame(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd)
+void AOwnerRecoveryMoverPawn::ObserveAmrFrame(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd)
 {
     if (!HasAuthority() || !bReady || !Settings || !Capsule || Step.bIsResimulating) return;
     const auto* Marker=Cmd.InputCollection.FindDataByType<FTxInputSequence>();
@@ -246,7 +246,7 @@ void ALocalRubberbandMoverPawn::ObserveAmrFrame(const FMoverTimeStep& Step,const
     if (AmrResult.Status==ETxAmrStatus::AwaitingHistory) TryAmrRecovery(Current);
 }
 
-bool ALocalRubberbandMoverPawn::IsAmrSegmentSafe(const FVector& From,const FVector& To)
+bool AOwnerRecoveryMoverPawn::IsAmrSegmentSafe(const FVector& From,const FVector& To)
 {
     // Diagnostic-only change: preserve every v0.1 acceptance condition.
     const auto Fail=[&](const TCHAR* Reason,const FVector& Point)
@@ -284,7 +284,7 @@ bool ALocalRubberbandMoverPawn::IsAmrSegmentSafe(const FVector& From,const FVect
     return true;
 }
 
-void ALocalRubberbandMoverPawn::TryAmrRecovery(const FTxAmrFrame& Current)
+void AOwnerRecoveryMoverPawn::TryAmrRecovery(const FTxAmrFrame& Current)
 {
     if (Current.Frame-AmrCloseFrame>TxAmr::MaxTail) { FinishAmr(ETxAmrStatus::Expired); return; }
     const auto* Anchor=FindAmrFrame(AmrAnchorFrame); const auto* Close=FindAmrFrame(AmrCloseFrame);
@@ -392,7 +392,7 @@ void ALocalRubberbandMoverPawn::TryAmrRecovery(const FTxAmrFrame& Current)
     FinishAmr(ETxAmrStatus::Queued);
 }
 
-void ALocalRubberbandMoverPawn::BindAmrMovement()
+void AOwnerRecoveryMoverPawn::BindAmrMovement()
 {
     // Blueprint-exposed API, avoid linking a possibly MinimalAPI native export.
     // Check reflected signature before binding so a different engine version
@@ -400,7 +400,7 @@ void ALocalRubberbandMoverPawn::BindAmrMovement()
     bAmrHookBound=false;
     if (!Mover || !HasAuthority()) return;
     UFunction* Bind=Mover->FindFunction(TEXT("BindProcessGeneratedMovement"));
-    UFunction* Callback=FindFunction(GET_FUNCTION_NAME_CHECKED(ALocalRubberbandMoverPawn,ProcessAmrMovement));
+    UFunction* Callback=FindFunction(GET_FUNCTION_NAME_CHECKED(AOwnerRecoveryMoverPawn,ProcessAmrMovement));
     if (Bind && Callback)
     {
         FStructOnScope Params(Bind);
@@ -415,7 +415,7 @@ void ALocalRubberbandMoverPawn::BindAmrMovement()
     UE_LOG(LogTemp,Display,TEXT("[AMR PIR] generated movement hook bound=%d"),int32(bAmrHookBound));
 }
 
-void ALocalRubberbandMoverPawn::AdvanceAmrDebt(const FTxAmrFrame& Current)
+void AOwnerRecoveryMoverPawn::AdvanceAmrDebt(const FTxAmrFrame& Current)
 {
     if (Current.Frame-AmrProgressStart>540 || !Current.bWalking || Current.Input.jump || !ValidIntent(Current.Input) || Current.Position.ContainsNaN() || Current.Velocity.ContainsNaN())
     { AmrResult.SafetyReason=TEXT("Recovery deadline or unsupported movement state"); FinishAmr(ETxAmrStatus::ApplyUnconfirmed); return; }
@@ -443,7 +443,7 @@ void ALocalRubberbandMoverPawn::AdvanceAmrDebt(const FTxAmrFrame& Current)
     if ((Current.Frame-AmrProgressStart)%6==0) ForceNetUpdate();
 }
 
-void ALocalRubberbandMoverPawn::ProcessAmrMovement(const FMoverTickStartData& StartState,const FMoverTimeStep& Step,FProposedMove& Proposed)
+void AOwnerRecoveryMoverPawn::ProcessAmrMovement(const FMoverTickStartData& StartState,const FMoverTimeStep& Step,FProposedMove& Proposed)
 {
     if (!IsInGameThread() || !HasAuthority() || !IsAmrEnabled() || AmrResult.Status!=ETxAmrStatus::Queued || Step.bIsResimulating || AmrDebt.IsEmpty()) return;
     if (AmrPendingFrame==Step.ServerFrame) return; // one full fixed tick; no extra substep credit
@@ -458,7 +458,7 @@ void ALocalRubberbandMoverPawn::ProcessAmrMovement(const FMoverTickStartData& St
     AmrPendingStart=Current.Position; AmrPendingLive=XYVector(Plan.live); AmrPendingVelocity=Desired; AmrPendingDt=Dt; AmrPendingFrame=Step.ServerFrame;
 }
 
-void ALocalRubberbandMoverPawn::UpdateAmrPreview(const FTxAmrFrame& Current)
+void AOwnerRecoveryMoverPawn::UpdateAmrPreview(const FTxAmrFrame& Current)
 {
     // Pure look-ahead of the same scheduler, with constant current intent.
     // No future collision guarantee: actual step revalidated before execution.

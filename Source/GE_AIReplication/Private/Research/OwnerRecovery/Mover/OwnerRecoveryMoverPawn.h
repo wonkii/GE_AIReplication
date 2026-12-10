@@ -7,7 +7,7 @@
 #include "Research/OwnerRecovery/Core/TxRecoveryState.h"
 #include "Research/Integration/Mover/ABCIntegrationCore.h"
 #include "Research/OwnerRecovery/MovementRecovery/TxAmrTypes.h"
-#include "LocalRubberbandMoverPawn.generated.h"
+#include "OwnerRecoveryMoverPawn.generated.h"
 
 class UCapsuleComponent;
 class USceneComponent;
@@ -33,11 +33,11 @@ struct FABCObserverSample
 
 // A project-owned TX recovery pawn. Mover/NetworkPrediction own movement, not this actor's Tick.
 UCLASS()
-class GE_AIREPLICATION_API ALocalRubberbandMoverPawn : public APawn, public IMoverInputProducerInterface
+class GE_AIREPLICATION_API AOwnerRecoveryMoverPawn : public APawn, public IMoverInputProducerInterface
 {
     GENERATED_BODY()
 public:
-    ALocalRubberbandMoverPawn();
+    AOwnerRecoveryMoverPawn();
     virtual void PostInitializeComponents() override;
     virtual void SetupPlayerInputComponent(UInputComponent* Input) override;
     virtual void ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& InputCmdResult) override;

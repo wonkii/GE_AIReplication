@@ -1,10 +1,10 @@
-#include "RubberbandMovementComponent.h"
+#include "ObserverSmoothingMovementComponent.h"
 #include "Research/ObserverSmoothing/Core/ObserverJitter.h"
-#include "Research/ObserverSmoothing/Experiments/RubberbandRecordingSubsystem.h"
+#include "Research/ObserverSmoothing/Experiments/ObserverSmoothingRecordingSubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 
-void URubberbandMovementComponent::UpdateJitter()
+void UObserverSmoothingMovementComponent::UpdateJitter()
 {
 	const UWorld* World = GetWorld();
 	if (!World || !CharacterOwner) { return; }
@@ -16,7 +16,7 @@ void URubberbandMovementComponent::UpdateJitter()
 	}
 }
 
-void URubberbandMovementComponent::ResetObserverResearchState()
+void UObserverSmoothingMovementComponent::ResetObserverResearchState()
 {
 	LastArrival = -1.0; LastServerStamp = -1.f; Jitter = 0.f; LastGap = 0.f;
 	StateBuffer.Reset(); bHasClockOffset = false; ClockOffset = 0.0;
@@ -24,21 +24,21 @@ void URubberbandMovementComponent::ResetObserverResearchState()
 	GhostOffset = FVector::ZeroVector; bGhostValid = false;
 }
 
-float URubberbandMovementComponent::ComputeSmoothTime() const
+float UObserverSmoothingMovementComponent::ComputeSmoothTime() const
 {
 	const float T0 = NetworkSimulatedSmoothLocationTime;
 	if (!bAdaptiveSmoothing || !bAdaptiveTime) { return T0; }
 	return FMath::Clamp(T0 + JitterGain * FMath::Max(0.f, Jitter - JitterDeadZone), T0, FMath::Max(T0, MaxSmoothTime));
 }
 
-bool URubberbandMovementComponent::GetGhostLocation(FVector& OutLocation) const
+bool UObserverSmoothingMovementComponent::GetGhostLocation(FVector& OutLocation) const
 {
 	if (!bGhostValid || !UpdatedComponent) { return false; }
 	OutLocation = UpdatedComponent->GetComponentLocation() + GhostOffset;
 	return true;
 }
 
-void URubberbandMovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+void UObserverSmoothingMovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	if (bObserverResearchEnabled && bGhostValid && DeltaTime > 0.f)
@@ -49,13 +49,13 @@ void URubberbandMovementComponent::TickComponent(float DeltaTime, ELevelTick Tic
 	}
 }
 
-float URubberbandMovementComponent::ComputeBufferDelay() const
+float UObserverSmoothingMovementComponent::ComputeBufferDelay() const
 {
 	if (!bBufferAdaptive) { return BufferDelay; }
 	return FMath::Clamp(BufferBaseDelay + BufferJitterGain * Jitter, BufferBaseDelay, FMath::Max(BufferBaseDelay, MaxBufferDelay));
 }
 
-void URubberbandMovementComponent::PushBufferedState(const FVector& Location)
+void UObserverSmoothingMovementComponent::PushBufferedState(const FVector& Location)
 {
 	const UWorld* World = GetWorld();
 	if (!World || !CharacterOwner) { return; }
@@ -77,7 +77,7 @@ void URubberbandMovementComponent::PushBufferedState(const FVector& Location)
 	if (StateBuffer.Num() > 64) { StateBuffer.RemoveAt(0, StateBuffer.Num() - 64); }
 }
 
-bool URubberbandMovementComponent::ComputeBufferedLocation(FVector& OutLocation) const
+bool UObserverSmoothingMovementComponent::ComputeBufferedLocation(FVector& OutLocation) const
 {
 	const UWorld* World = GetWorld();
 	if (!World || !bHasClockOffset || StateBuffer.Num() < 2) { return false; }
@@ -102,16 +102,16 @@ bool URubberbandMovementComponent::ComputeBufferedLocation(FVector& OutLocation)
 	return true;
 }
 
-FString URubberbandMovementComponent::TuningLabel(float Gain, float MaxTime)
+FString UObserverSmoothingMovementComponent::TuningLabel(float Gain, float MaxTime)
 {
-	const URubberbandMovementComponent* Defaults = GetDefault<URubberbandMovementComponent>();
+	const UObserverSmoothingMovementComponent* Defaults = GetDefault<UObserverSmoothingMovementComponent>();
 	FString Label;
 	if (!FMath::IsNearlyEqual(MaxTime, Defaults->MaxSmoothTime, 0.001f)) { Label += FString::Printf(TEXT("-m%.2f"), MaxTime); }
 	if (!FMath::IsNearlyEqual(Gain, Defaults->JitterGain, 0.01f)) { Label += FString::Printf(TEXT("-g%.1f"), Gain); }
 	return Label;
 }
 
-void URubberbandMovementComponent::SmoothCorrection(const FVector& OldLocation, const FQuat& OldRotation,
+void UObserverSmoothingMovementComponent::SmoothCorrection(const FVector& OldLocation, const FQuat& OldRotation,
 	const FVector& NewLocation, const FQuat& NewRotation)
 {
 	const bool bSimulated = bObserverResearchEnabled && CharacterOwner && CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy;
@@ -131,7 +131,7 @@ void URubberbandMovementComponent::SmoothCorrection(const FVector& OldLocation, 
 			// M2: Exponential smoothing reads the cached time every frame; set it per correction.
 			if (FNetworkPredictionData_Client_Character* Data = GetPredictionData_Client_Character()) { Data->SmoothNetUpdateTime = ComputeSmoothTime(); }
 		}
-		if (URubberbandRecordingSubsystem* Recorder = GetWorld() ? GetWorld()->GetSubsystem<URubberbandRecordingSubsystem>() : nullptr)
+		if (UObserverSmoothingRecordingSubsystem* Recorder = GetWorld() ? GetWorld()->GetSubsystem<UObserverSmoothingRecordingSubsystem>() : nullptr)
 		{
 			// Values before Super: the correction the client is about to absorb and the smoothing it will use.
 			Recorder->RecordCorrection(*CharacterOwner, OldLocation, NewLocation, Velocity.Size(),
@@ -141,7 +141,7 @@ void URubberbandMovementComponent::SmoothCorrection(const FVector& OldLocation, 
 	Super::SmoothCorrection(OldLocation, OldRotation, NewLocation, NewRotation);
 }
 
-void URubberbandMovementComponent::SmoothClientPosition(float DeltaSeconds)
+void UObserverSmoothingMovementComponent::SmoothClientPosition(float DeltaSeconds)
 {
 	bRateLimitedLastFrame = false;
 	if (!bObserverResearchEnabled) { Super::SmoothClientPosition(DeltaSeconds); return; }

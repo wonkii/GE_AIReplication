@@ -1,10 +1,10 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "LocalRubberbandInputScriptComponent.generated.h"
+#include "OwnerRecoveryInputScriptComponent.generated.h"
 
 UENUM(BlueprintType)
-enum class ELocalRubberbandStepType : uint8
+enum class EOwnerRecoveryStepType : uint8
 {
 	/** Hold movement input towards a fixed world yaw. Scale 0 means "release input" (sudden stop). */
 	Move,
@@ -15,11 +15,11 @@ enum class ELocalRubberbandStepType : uint8
 };
 
 USTRUCT(BlueprintType)
-struct FLocalRubberbandScriptStep
+struct FOwnerRecoveryScriptStep
 {
 	GENERATED_BODY()
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) FName Name;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite) ELocalRubberbandStepType Type = ELocalRubberbandStepType::Move;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite) EOwnerRecoveryStepType Type = EOwnerRecoveryStepType::Move;
 	/** World yaw in degrees (0 = +X). Ignored by ReturnHome. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) float YawDegrees = 0.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta=(ClampMin="0", ClampMax="1")) float InputScale = 1.f;
@@ -28,25 +28,25 @@ struct FLocalRubberbandScriptStep
 };
 
 /** Asset compatibility only. Historical script execution is retired. */
-UCLASS(ClassGroup=(LocalRubberband), meta=(BlueprintSpawnableComponent))
-class GE_AIREPLICATION_API ULocalRubberbandInputScriptComponent : public UActorComponent
+UCLASS(ClassGroup=(OwnerRecovery), meta=(BlueprintSpawnableComponent))
+class GE_AIREPLICATION_API UOwnerRecoveryInputScriptComponent : public UActorComponent
 {
 	GENERATED_BODY()
 public:
-	ULocalRubberbandInputScriptComponent();
+	UOwnerRecoveryInputScriptComponent();
 
 	/** Serialized legacy fields only; no scripts are executed. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LocalRubberband")
-	TArray<FLocalRubberbandScriptStep> Steps;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="OwnerRecovery")
+	TArray<FOwnerRecoveryScriptStep> Steps;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LocalRubberband", meta=(ClampMin="1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="OwnerRecovery", meta=(ClampMin="1"))
 	int32 Loops = 5;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LocalRubberband", meta=(ClampMin="10"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="OwnerRecovery", meta=(ClampMin="10"))
 	float ArriveRadius = 60.f;
 
-	UFUNCTION(BlueprintCallable, Category="LocalRubberband") bool StartScript(int32 LoopCount = 0) { return false; }
-	UFUNCTION(BlueprintCallable, Category="LocalRubberband") void StopScript(FName Reason = NAME_None) {}
-	UFUNCTION(BlueprintPure, Category="LocalRubberband") bool IsRunning() const { return false; }
+	UFUNCTION(BlueprintCallable, Category="OwnerRecovery") bool StartScript(int32 LoopCount = 0) { return false; }
+	UFUNCTION(BlueprintCallable, Category="OwnerRecovery") void StopScript(FName Reason = NAME_None) {}
+	UFUNCTION(BlueprintPure, Category="OwnerRecovery") bool IsRunning() const { return false; }
 
 };

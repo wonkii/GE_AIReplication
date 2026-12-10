@@ -1,10 +1,10 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "RubberbandInputScriptComponent.generated.h"
+#include "ObserverSmoothingInputScriptComponent.generated.h"
 
 UENUM(BlueprintType)
-enum class ERubberbandStepType : uint8
+enum class EObserverSmoothingStepType : uint8
 {
 	/** Hold movement input towards a fixed world yaw. Scale 0 means "release input" (sudden stop). */
 	Move,
@@ -15,11 +15,11 @@ enum class ERubberbandStepType : uint8
 };
 
 USTRUCT(BlueprintType)
-struct FRubberbandScriptStep
+struct FObserverSmoothingScriptStep
 {
 	GENERATED_BODY()
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) FName Name;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite) ERubberbandStepType Type = ERubberbandStepType::Move;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite) EObserverSmoothingStepType Type = EObserverSmoothingStepType::Move;
 	/** World yaw in degrees (0 = +X). Ignored by ReturnHome. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) float YawDegrees = 0.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta=(ClampMin="0", ClampMax="1")) float InputScale = 1.f;
@@ -35,31 +35,31 @@ struct FRubberbandScriptStep
  * One-shot: rb.Run <Condition> [Loops] [SmoothMode] [SmoothTime] [RunId] sets the labels, starts recording in every world,
  * starts this script after 0.5 s and turns recording off 1 s after the last loop.
  */
-UCLASS(ClassGroup=(Rubberband), meta=(BlueprintSpawnableComponent))
-class GE_AIREPLICATION_API URubberbandInputScriptComponent : public UActorComponent
+UCLASS(ClassGroup=(ObserverSmoothing), meta=(BlueprintSpawnableComponent))
+class GE_AIREPLICATION_API UObserverSmoothingInputScriptComponent : public UActorComponent
 {
 	GENERATED_BODY()
 public:
-	URubberbandInputScriptComponent();
+	UObserverSmoothingInputScriptComponent();
 
 	/** Empty = built-in default pattern (about 20 s per loop). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Rubberband")
-	TArray<FRubberbandScriptStep> Steps;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="ObserverSmoothing")
+	TArray<FObserverSmoothingScriptStep> Steps;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Rubberband", meta=(ClampMin="1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="ObserverSmoothing", meta=(ClampMin="1"))
 	int32 Loops = 5;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Rubberband", meta=(ClampMin="10"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="ObserverSmoothing", meta=(ClampMin="10"))
 	float ArriveRadius = 60.f;
 
-	UFUNCTION(BlueprintCallable, Category="Rubberband") bool StartScript(int32 LoopCount = 0);
-	UFUNCTION(BlueprintCallable, Category="Rubberband") void StopScript(FName Reason = NAME_None);
-	UFUNCTION(BlueprintPure, Category="Rubberband") bool IsRunning() const { return bRunning; }
+	UFUNCTION(BlueprintCallable, Category="ObserverSmoothing") bool StartScript(int32 LoopCount = 0);
+	UFUNCTION(BlueprintCallable, Category="ObserverSmoothing") void StopScript(FName Reason = NAME_None);
+	UFUNCTION(BlueprintPure, Category="ObserverSmoothing") bool IsRunning() const { return bRunning; }
 
 	/** When set, rb.Record is turned off shortly after the script completes (used by rb.Run). */
 	bool bStopRecordingOnComplete = false;
 
-	static TArray<FRubberbandScriptStep> MakeDefaultSteps();
+	static TArray<FObserverSmoothingScriptStep> MakeDefaultSteps();
 
 protected:
 	virtual void BeginPlay() override;
@@ -70,7 +70,7 @@ private:
 	int32 Loop = 0, StepIndex = 0, LoopTarget = 0;
 	float StepElapsed = 0.f;
 	FVector Origin = FVector::ZeroVector;
-	TArray<FRubberbandScriptStep> ActiveSteps;
+	TArray<FObserverSmoothingScriptStep> ActiveSteps;
 	void EnterStep();
 	void LeaveStep();
 	void Mark(const FString& Event) const;

@@ -3,12 +3,12 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Research/SharpMovement/Measurement/SharpRecordingFiles.h"
-#include "RubberbandRecordingSubsystem.generated.h"
+#include "ObserverSmoothingRecordingSubsystem.generated.h"
 
 class ACharacter;
 class ACameraActor;
 class UCharacterMovementComponent;
-class URubberbandMovementComponent;
+class UObserverSmoothingMovementComponent;
 class APawn;
 class AActor;
 class UPoseableMeshComponent;
@@ -22,14 +22,14 @@ class UPoseableMeshComponent;
  *   rb.Smooth.Mode -1|0|1|2|3|4 (keep|Disabled|Linear|Exponential|Adaptive|Buffer), rb.Smooth.LocationTime (<=0 keeps; T0 for Adaptive),
  *   rb.Ada.UseTime 0|1, rb.Ada.UseRate 0|1, rb.Ada.Gain/DeadZone/MaxTime/CatchUpSpeed/MaxOffset (<0 keeps the component value),
  *   rb.Buf.Adaptive 0|1, rb.Buf.Delay/Gain/Base (mode 4 interpolation buffer).
- * Separate-process automation (Scripts/Experiments/C_ObserverSmoothing/RunRubberbandProcess.ps1):
+ * Separate-process automation (Scripts/Experiments/C_ObserverSmoothing/RunObserverSmoothingProcess.ps1):
  *   rb.AutoScript <loops>  moving client: start the input script 3 s after recording starts with 2+ players
  *   rb.AutoQuit 1          moving client exits when its script is done; server/viewer exit when a peer leaves
  * Extra conditions and video:
  *   rb.MoveSpeed <cm/s>    MaxWalkSpeed of every character in this process (<=0 restores)
  *   rb.Hitch.Ms / rb.Hitch.Prob   viewer client: busy-wait this long with this chance per frame (CPU spike)
  *   rb.Ghost.Draw 1        viewer: green = capsule (hitbox), red = default-Exp ghost from the same corrections
- *   rb.Ghost.Draw 2        video: red see-through ghost body (M_RbGhost, else a red skeleton) over the real mesh,
+ *   rb.Ghost.Draw 2        video: red see-through ghost body (M_ObserverGhost, else a red skeleton) over the real mesh,
  *                          per-frame afterimage dots, pop highlights, speed above the heads, pop counters
  *   rb.ViewCam 1, rb.ViewLabel 1   viewer: smooth follow camera on the moving player, on-screen variant/jitter
  *   rb.ViewCam 3           fixed-direction camera, only slides (rb.View.Yaw/Pitch/Dist/Follow)
@@ -37,12 +37,12 @@ class UPoseableMeshComponent;
  *   rb.ViewCam 2           side camera, perpendicular to the walking direction (raised when rb.Ghost.Side > 0)
  *   rb.View.Trail <s>      afterimage length (default 0.5), rb.View.Gap 1 = line mesh -> hitbox with its length
  *   rb.View.Reset          clear the pop counters
- * Output: Saved/Experiments/Rubberband/<RunId>/<Condition>/
+ * Output: Saved/Experiments/ObserverSmoothing/<RunId>/<Condition>/
  *   server_samples.csv, client_<Id>_samples.csv, client_<Id>_corrections.csv, <role>_script.csv, <role>_meta.json
  * Time columns: HostTime = FPlatformTime::Seconds() (shared by processes on one PC), ServerTime = (estimated) server world time.
  */
 UCLASS()
-class GE_AIREPLICATION_API URubberbandRecordingSubsystem : public UTickableWorldSubsystem
+class GE_AIREPLICATION_API UObserverSmoothingRecordingSubsystem : public UTickableWorldSubsystem
 {
 	GENERATED_BODY()
 public:
@@ -95,7 +95,7 @@ private:
 	int32 MeshPopEvents = 0, GhostPopEvents = 0, MeshPopFrames = 0, GhostPopFrames = 0;
 	double MeshPopFlash = -1.0, GhostPopFlash = -1.0, LastWidgetSweep = -10.0;
 	float MeshSpeedShown = 0.f, GhostSpeedShown = 0.f;
-	void DrawVideoOverlay(ACharacter& Watched, const class URubberbandMovementComponent& Rubber, float DeltaTime);
+	void DrawVideoOverlay(ACharacter& Watched, const class UObserverSmoothingMovementComponent& Rubber, float DeltaTime);
 	void ResetViewCounters();
 	void UpdateViewHeading(const ACharacter& Watched, float DeltaTime);
 	static FVector FixedLaneDir();
@@ -108,9 +108,9 @@ private:
 		float Time, CachedTime, Gain, DeadZone, MaxTime, CatchUp, MaxOffset, BufDelay, BufGain, BufBase;
 		bool bEnabled, bAdaptive, bTime, bRate, bBuffer, bBufAdaptive, bTimestamp;
 	};
-	TMap<TWeakObjectPtr<URubberbandMovementComponent>, FOriginalSmoothing> OriginalSmoothing;
-	void SaveSmoothing(URubberbandMovementComponent& Movement);
-	void RestoreSmoothing(URubberbandMovementComponent& Movement, const FOriginalSmoothing& Original);
+	TMap<TWeakObjectPtr<UObserverSmoothingMovementComponent>, FOriginalSmoothing> OriginalSmoothing;
+	void SaveSmoothing(UObserverSmoothingMovementComponent& Movement);
+	void RestoreSmoothing(UObserverSmoothingMovementComponent& Movement, const FOriginalSmoothing& Original);
 	void RestoreAllSmoothing();
 	void ApplySmoothingOverrides();
 	void ApplySprintTrialSmoothing();

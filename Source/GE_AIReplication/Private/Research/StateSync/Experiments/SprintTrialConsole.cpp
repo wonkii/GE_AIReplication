@@ -11,7 +11,7 @@
 #include "Research/StateSync/Telemetry/SprintTrialVideo.h"
 #include "SprintTapCompare.h"
 #include "Research/StateSync/Telemetry/SprintTapReport.h"
-#include "Research/ObserverSmoothing/Core/RubberbandResearchScope.h"
+#include "Research/ObserverSmoothing/Core/ObserverSmoothingResearchScope.h"
 #include "Camera/CameraActor.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
@@ -808,7 +808,7 @@ namespace
 			Manifest->SetStringField(TEXT("Command"), Command);
 			const auto* ObserverCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("rb.SprintTrials"));
 			const int32 RequestedObserverMode = ObserverCVar ? ObserverCVar->GetInt() : 0;
-			const int32 ObserverMode = RubberbandResearchScope::IsA(Owner.World.Get()) && (RequestedObserverMode == 1 || RequestedObserverMode == 2) ? RequestedObserverMode : 0;
+			const int32 ObserverMode = ObserverSmoothingResearchScope::IsA(Owner.World.Get()) && (RequestedObserverMode == 1 || RequestedObserverMode == 2) ? RequestedObserverMode : 0;
 			Manifest->SetNumberField(TEXT("ObserverResearchMode"), ObserverMode);
 			if (Options.bTapCompare)
 			{

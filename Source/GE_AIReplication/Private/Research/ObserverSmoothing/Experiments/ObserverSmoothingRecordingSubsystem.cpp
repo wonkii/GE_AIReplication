@@ -1,9 +1,9 @@
-#include "RubberbandRecordingSubsystem.h"
-#include "Research/ObserverSmoothing/CMC/RubberbandMovementComponent.h"
-#include "Research/ObserverSmoothing/Core/RubberbandResearchScope.h"
-#include "Research/ObserverSmoothing/CMC/RubberbandCharacter.h"
+#include "ObserverSmoothingRecordingSubsystem.h"
+#include "Research/ObserverSmoothing/CMC/ObserverSmoothingMovementComponent.h"
+#include "Research/ObserverSmoothing/Core/ObserverSmoothingResearchScope.h"
+#include "Research/ObserverSmoothing/CMC/ObserverSmoothingCharacter.h"
 #include "Research/StateSync/Movement/SprintTrialCharacter.h"
-#include "RubberbandInputScriptComponent.h"
+#include "ObserverSmoothingInputScriptComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformMisc.h"
 #include "Camera/CameraActor.h"
@@ -32,7 +32,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogRubberbandRecorder, Log, All);
+DEFINE_LOG_CATEGORY_STATIC(LogObserverSmoothingRecorder, Log, All);
 
 namespace
 {
@@ -66,9 +66,9 @@ namespace
 	TAutoConsoleVariable<float> CVarRbViewPitch(TEXT("rb.View.Pitch"), -45.f, TEXT("rb.ViewCam 3: camera pitch (deg, negative = looking down)."));
 	TAutoConsoleVariable<float> CVarRbViewDist(TEXT("rb.View.Dist"), 750.f, TEXT("rb.ViewCam 3: camera distance (cm)."));
 	TAutoConsoleVariable<float> CVarRbViewFollow(TEXT("rb.View.Follow"), 0.25f, TEXT("rb.ViewCam 3: follow low-pass time (s). Larger = calmer camera, the character drifts more in the frame."));
-	TAutoConsoleVariable<float> CVarRbViewOpacity(TEXT("rb.View.GhostOpacity"), 0.35f, TEXT("Video overlay: opacity of the see-through ghost body (needs /Game/Research/ObserverSmoothing/Materials/M_RbGhost)."));
-	/** Translucent unlit material with Color / Opacity parameters, made by Scripts/Editor/AssetSetup/CreateRubberbandGhostMaterial.py. */
-	const TCHAR* RbGhostMaterialPath = TEXT("/Game/Research/ObserverSmoothing/Materials/M_RbGhost.M_RbGhost");
+	TAutoConsoleVariable<float> CVarRbViewOpacity(TEXT("rb.View.GhostOpacity"), 0.35f, TEXT("Video overlay: opacity of the see-through ghost body (needs /Game/Research/ObserverSmoothing/Materials/M_ObserverGhost)."));
+	/** Translucent unlit material with Color / Opacity parameters, made by Scripts/Editor/AssetSetup/CreateObserverSmoothingGhostMaterial.py. */
+	const TCHAR* RbGhostMaterialPath = TEXT("/Game/Research/ObserverSmoothing/Materials/M_ObserverGhost.M_ObserverGhost");
 	TAutoConsoleVariable<int32> CVarRbViewLabel(TEXT("rb.ViewLabel"), 0, TEXT("Viewer: on-screen smoothing variant, condition and jitter."));
 	TAutoConsoleVariable<int32> CVarRbAutoQuit(TEXT("rb.AutoQuit"), 0, TEXT("1 = exit when the auto script is done (moving client) or when a peer leaves (server, viewer)."));
 	bool GRbWasNetworked = false; // this process has been in a networked world (a standalone world after it = disconnected)
@@ -96,7 +96,7 @@ namespace
 	float RbEffectiveSmoothTime(const UCharacterMovementComponent& Movement)
 	{
 		// M4 has no smoothing time; report its buffer delay in the same column.
-		if (const URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(&Movement))
+		if (const UObserverSmoothingMovementComponent* Rubber = Cast<UObserverSmoothingMovementComponent>(&Movement))
 		{
 			if (Rubber->bInterpBuffer) { return Rubber->ComputeBufferDelay(); }
 		}
@@ -110,7 +110,7 @@ namespace
 	/** Label of the smoothing variant in effect, shared with rb.Batch run names (Dis, Lin, Exp, Exp-0.15, Ada, Ada-T, Ada-R). */
 	FString RbVariant(const UCharacterMovementComponent& Movement)
 	{
-		const URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(&Movement);
+		const UObserverSmoothingMovementComponent* Rubber = Cast<UObserverSmoothingMovementComponent>(&Movement);
 		if (Rubber && Rubber->bInterpBuffer)
 		{
 			return Rubber->bBufferAdaptive ? FString(TEXT("Buf-A")) : FString::Printf(TEXT("Buf-%.2f"), Rubber->BufferDelay);
@@ -118,7 +118,7 @@ namespace
 		if (Rubber && Rubber->bAdaptiveSmoothing)
 		{
 			const FString Name = Rubber->bAdaptiveTime && Rubber->bRateLimit ? TEXT("Ada") : Rubber->bAdaptiveTime ? TEXT("Ada-T") : Rubber->bRateLimit ? TEXT("Ada-R") : TEXT("Ada-0");
-			return Rubber->bAdaptiveTime ? Name + URubberbandMovementComponent::TuningLabel(Rubber->JitterGain, Rubber->MaxSmoothTime) : Name;
+			return Rubber->bAdaptiveTime ? Name + UObserverSmoothingMovementComponent::TuningLabel(Rubber->JitterGain, Rubber->MaxSmoothTime) : Name;
 		}
 		FString Name;
 		switch (Movement.NetworkSmoothingMode)
@@ -141,22 +141,22 @@ namespace
 	}
 }
 
-bool URubberbandRecordingSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+bool UObserverSmoothingRecordingSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
 {
 	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
 }
 
-TStatId URubberbandRecordingSubsystem::GetStatId() const
+TStatId UObserverSmoothingRecordingSubsystem::GetStatId() const
 {
-	RETURN_QUICK_DECLARE_CYCLE_STAT(URubberbandRecordingSubsystem, STATGROUP_Tickables);
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UObserverSmoothingRecordingSubsystem, STATGROUP_Tickables);
 }
 
-bool URubberbandRecordingSubsystem::IsServer() const
+bool UObserverSmoothingRecordingSubsystem::IsServer() const
 {
 	return GetWorld() && GetWorld()->GetNetMode() != NM_Client;
 }
 
-FString URubberbandRecordingSubsystem::ClientId() const
+FString UObserverSmoothingRecordingSubsystem::ClientId() const
 {
 	FString Id = CVarRbClientId.GetValueOnGameThread();
 	if (!Id.IsEmpty()) { return RbSafeName(Id); }
@@ -168,19 +168,19 @@ FString URubberbandRecordingSubsystem::ClientId() const
 	return FString::Printf(TEXT("P%u"), FPlatformProcess::GetCurrentProcessId());
 }
 
-double URubberbandRecordingSubsystem::ServerTime() const
+double UObserverSmoothingRecordingSubsystem::ServerTime() const
 {
 	const UWorld* World = GetWorld();
 	const AGameStateBase* GameState = World ? World->GetGameState() : nullptr;
 	return IsServer() || !GameState ? World->GetTimeSeconds() : GameState->GetServerWorldTimeSeconds();
 }
 
-void URubberbandRecordingSubsystem::Tick(float DeltaTime)
+void UObserverSmoothingRecordingSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 	if (!GetWorld()) { return; }
-	if (RubberbandResearchScope::IsA(GetWorld())) { ApplySprintTrialSmoothing(); return; }
-	if (!RubberbandResearchScope::IsC(GetWorld())) { RestoreAllSmoothing(); return; }
+	if (ObserverSmoothingResearchScope::IsA(GetWorld())) { ApplySprintTrialSmoothing(); return; }
+	if (!ObserverSmoothingResearchScope::IsC(GetWorld())) { RestoreAllSmoothing(); return; }
 	ApplySmoothingOverrides();
 	TickAutomation();
 	TickPresentation(DeltaTime);
@@ -201,18 +201,18 @@ void URubberbandRecordingSubsystem::Tick(float DeltaTime)
 	if (!Files.IsHealthy()) { StopRecording(TEXT("WriteFailed")); }
 }
 
-ACharacter* URubberbandRecordingSubsystem::FindWatchedProxy()
+ACharacter* UObserverSmoothingRecordingSubsystem::FindWatchedProxy()
 {
 	if (ACharacter* Cached = WatchedProxy.Get()) { return Cached; }
 	for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
 	{
 		// The remote player that moves (the scripted Client B); the idle one never qualifies.
-		if (It->IsA<ARubberbandCharacter>() && It->GetLocalRole() == ROLE_SimulatedProxy && It->GetVelocity().Size2D() > 50.f) { WatchedProxy = *It; return *It; }
+		if (It->IsA<AObserverSmoothingCharacter>() && It->GetLocalRole() == ROLE_SimulatedProxy && It->GetVelocity().Size2D() > 50.f) { WatchedProxy = *It; return *It; }
 	}
 	return nullptr;
 }
 
-void URubberbandRecordingSubsystem::TickPresentation(float DeltaTime)
+void UObserverSmoothingRecordingSubsystem::TickPresentation(float DeltaTime)
 {
 	UWorld* World = GetWorld();
 	if (!World) { return; }
@@ -220,7 +220,7 @@ void URubberbandRecordingSubsystem::TickPresentation(float DeltaTime)
 	for (TActorIterator<ACharacter> It(World); It; ++It)
 	{
 		UCharacterMovementComponent* Movement = It->GetCharacterMovement();
-		if (!Movement || !It->IsA<ARubberbandCharacter>()) { continue; }
+		if (!Movement || !It->IsA<AObserverSmoothingCharacter>()) { continue; }
 		if (MoveSpeed > 0.f)
 		{
 			if (!OriginalSpeeds.Contains(Movement)) { OriginalSpeeds.Add(Movement, Movement->MaxWalkSpeed); }
@@ -243,7 +243,7 @@ void URubberbandRecordingSubsystem::TickPresentation(float DeltaTime)
 		while (FPlatformTime::Seconds() < End) { FPlatformProcess::YieldThread(); }
 	}
 
-	const URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(Watched->GetCharacterMovement());
+	const UObserverSmoothingMovementComponent* Rubber = Cast<UObserverSmoothingMovementComponent>(Watched->GetCharacterMovement());
 #if ENABLE_DRAW_DEBUG
 	if (CVarRbGhostDraw.GetValueOnGameThread() == 1 && Rubber)
 	{
@@ -324,12 +324,12 @@ void URubberbandRecordingSubsystem::TickPresentation(float DeltaTime)
 	}
 }
 
-FVector URubberbandRecordingSubsystem::FixedLaneDir()
+FVector UObserverSmoothingRecordingSubsystem::FixedLaneDir()
 {
 	return FRotator(0.f, CVarRbViewYaw.GetValueOnGameThread(), 0.f).Vector();
 }
 
-void URubberbandRecordingSubsystem::UpdateViewHeading(const ACharacter& Watched, float DeltaTime)
+void UObserverSmoothingRecordingSubsystem::UpdateViewHeading(const ACharacter& Watched, float DeltaTime)
 {
 	const FVector Walk = Watched.GetVelocity().GetSafeNormal2D();
 	if (Walk.IsNearlyZero()) { return; }
@@ -337,7 +337,7 @@ void URubberbandRecordingSubsystem::UpdateViewHeading(const ACharacter& Watched,
 	if (CamHeading.IsNearlyZero()) { CamHeading = Walk; }
 }
 
-void URubberbandRecordingSubsystem::ResetViewCounters()
+void UObserverSmoothingRecordingSubsystem::ResetViewCounters()
 {
 	MeshPopEvents = GhostPopEvents = MeshPopFrames = GhostPopFrames = 0;
 	bMeshInPop = bGhostInPop = false;
@@ -354,13 +354,13 @@ namespace
 			{
 				if (UWorld* World = Context.World())
 				{
-					if (URubberbandRecordingSubsystem* Recorder = World->GetSubsystem<URubberbandRecordingSubsystem>()) { Recorder->ResetViewCountersPublic(); }
+					if (UObserverSmoothingRecordingSubsystem* Recorder = World->GetSubsystem<UObserverSmoothingRecordingSubsystem>()) { Recorder->ResetViewCountersPublic(); }
 				}
 			}
 		}));
 }
 
-void URubberbandRecordingSubsystem::DrawVideoOverlay(ACharacter& Watched, const URubberbandMovementComponent& Rubber, float DeltaTime)
+void UObserverSmoothingRecordingSubsystem::DrawVideoOverlay(ACharacter& Watched, const UObserverSmoothingMovementComponent& Rubber, float DeltaTime)
 {
 #if ENABLE_DRAW_DEBUG
 	UWorld* World = GetWorld();
@@ -435,7 +435,7 @@ void URubberbandRecordingSubsystem::DrawVideoOverlay(ACharacter& Watched, const 
 		}
 		else
 		{
-			UE_LOG(LogRubberbandRecorder, Warning, TEXT("rb.Ghost.Draw 2: %s not found, drawing the ghost as a red skeleton (run Scripts/Editor/AssetSetup/CreateRubberbandGhostMaterial.py in the editor)"), RbGhostMaterialPath);
+			UE_LOG(LogObserverSmoothingRecorder, Warning, TEXT("rb.Ghost.Draw 2: %s not found, drawing the ghost as a red skeleton (run Scripts/Editor/AssetSetup/CreateObserverSmoothingGhostMaterial.py in the editor)"), RbGhostMaterialPath);
 		}
 	}
 	if (UPoseableMeshComponent* Body = GhostBody.Get())
@@ -504,7 +504,7 @@ void URubberbandRecordingSubsystem::DrawVideoOverlay(ACharacter& Watched, const 
 #endif
 }
 
-void URubberbandRecordingSubsystem::TickAutomation()
+void UObserverSmoothingRecordingSubsystem::TickAutomation()
 {
 	UWorld* World = GetWorld();
 	if (!World || bQuitRequested) { return; }
@@ -515,7 +515,7 @@ void URubberbandRecordingSubsystem::TickAutomation()
 	{
 		StopRecording(Reason);
 		bQuitRequested = true;
-		UE_LOG(LogRubberbandRecorder, Display, TEXT("rb.AutoQuit: %s, exiting"), Reason);
+		UE_LOG(LogObserverSmoothingRecorder, Display, TEXT("rb.AutoQuit: %s, exiting"), Reason);
 		FPlatformMisc::RequestExit(false);
 	};
 	// Disconnected (server went away): the client falls back to a standalone world.
@@ -530,13 +530,13 @@ void URubberbandRecordingSubsystem::TickAutomation()
 	if (AutoLoops > 0 && !bAutoStarted && bRecording && !IsServer() && Players >= 2 && FPlatformTime::Seconds() - RecordingStartTime >= 3.0)
 	{
 		APlayerController* Controller = World->GetFirstPlayerController();
-		URubberbandInputScriptComponent* Script = Controller && Controller->GetPawn()
-			? Controller->GetPawn()->FindComponentByClass<URubberbandInputScriptComponent>() : nullptr;
+		UObserverSmoothingInputScriptComponent* Script = Controller && Controller->GetPawn()
+			? Controller->GetPawn()->FindComponentByClass<UObserverSmoothingInputScriptComponent>() : nullptr;
 		if (Script && !Script->IsRunning())
 		{
 			Script->bStopRecordingOnComplete = true; // turns rb.Record off 1 s after the last loop
 			bAutoStarted = Script->StartScript(AutoLoops);
-			UE_LOG(LogRubberbandRecorder, Display, TEXT("rb.AutoScript: %s (%d loops)"), bAutoStarted ? TEXT("started") : TEXT("failed"), AutoLoops);
+			UE_LOG(LogObserverSmoothingRecorder, Display, TEXT("rb.AutoScript: %s (%d loops)"), bAutoStarted ? TEXT("started") : TEXT("failed"), AutoLoops);
 		}
 	}
 	if (!bAutoQuit) { return; }
@@ -550,7 +550,7 @@ void URubberbandRecordingSubsystem::TickAutomation()
 	}
 }
 
-void URubberbandRecordingSubsystem::SaveSmoothing(URubberbandMovementComponent& M)
+void UObserverSmoothingRecordingSubsystem::SaveSmoothing(UObserverSmoothingMovementComponent& M)
 {
 	if (OriginalSmoothing.Contains(&M)) { return; }
 	OriginalSmoothing.Add(&M, FOriginalSmoothing{M.NetworkSmoothingMode, M.NetworkSimulatedSmoothLocationTime,
@@ -560,7 +560,7 @@ void URubberbandRecordingSubsystem::SaveSmoothing(URubberbandMovementComponent& 
 		M.bAdaptiveTime, M.bRateLimit, M.bInterpBuffer, M.bBufferAdaptive, static_cast<bool>(M.bNetworkAlwaysReplicateTransformUpdateTimestamp)});
 }
 
-void URubberbandRecordingSubsystem::RestoreSmoothing(URubberbandMovementComponent& M, const FOriginalSmoothing& O)
+void UObserverSmoothingRecordingSubsystem::RestoreSmoothing(UObserverSmoothingMovementComponent& M, const FOriginalSmoothing& O)
 {
 	M.NetworkSmoothingMode = O.Mode; M.NetworkSimulatedSmoothLocationTime = O.Time;
 	M.JitterGain = O.Gain; M.JitterDeadZone = O.DeadZone; M.MaxSmoothTime = O.MaxTime;
@@ -576,7 +576,7 @@ void URubberbandRecordingSubsystem::RestoreSmoothing(URubberbandMovementComponen
 	}
 }
 
-void URubberbandRecordingSubsystem::RestoreAllSmoothing()
+void UObserverSmoothingRecordingSubsystem::RestoreAllSmoothing()
 {
 	for (const auto& Pair : OriginalSmoothing)
 	{
@@ -585,13 +585,13 @@ void URubberbandRecordingSubsystem::RestoreAllSmoothing()
 	OriginalSmoothing.Reset();
 }
 
-void URubberbandRecordingSubsystem::ApplySprintTrialSmoothing()
+void UObserverSmoothingRecordingSubsystem::ApplySprintTrialSmoothing()
 {
 	const int32 Mode = GetWorld()->WorldType == EWorldType::PIE ? CVarRbSprintTrials.GetValueOnGameThread() : 0;
 	if (Mode != 1 && Mode != 2) { RestoreAllSmoothing(); return; }
 	for (TActorIterator<ASprintTrialCharacter> It(GetWorld()); It; ++It)
 	{
-		auto* M = Cast<URubberbandMovementComponent>(It->GetCharacterMovement());
+		auto* M = Cast<UObserverSmoothingMovementComponent>(It->GetCharacterMovement());
 		if (!M) { continue; }
 		if (It->HasAuthority())
 		{
@@ -603,7 +603,7 @@ void URubberbandRecordingSubsystem::ApplySprintTrialSmoothing()
 		if (!M->bObserverResearchEnabled || M->bAdaptiveSmoothing != (Mode == 2))
 		{
 			M->ResetObserverResearchState();
-			UE_LOG(LogRubberbandRecorder, Display, TEXT("[A+C] %s observer mode=%d"), *It->GetName(), Mode);
+			UE_LOG(LogObserverSmoothingRecorder, Display, TEXT("[A+C] %s observer mode=%d"), *It->GetName(), Mode);
 		}
 		M->bObserverResearchEnabled = true; M->bAdaptiveSmoothing = Mode == 2;
 		M->bAdaptiveTime = true; M->bRateLimit = false; M->bInterpBuffer = false;
@@ -615,7 +615,7 @@ void URubberbandRecordingSubsystem::ApplySprintTrialSmoothing()
 	for (auto It = OriginalSmoothing.CreateIterator(); It; ++It) { if (!It.Key().IsValid()) { It.RemoveCurrent(); } }
 }
 
-void URubberbandRecordingSubsystem::ApplySmoothingOverrides()
+void UObserverSmoothingRecordingSubsystem::ApplySmoothingOverrides()
 {
 	if (IsServer()) { return; }
 	const int32 Mode = CVarRbSmoothMode.GetValueOnGameThread();
@@ -624,8 +624,8 @@ void URubberbandRecordingSubsystem::ApplySmoothingOverrides()
 	for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
 	{
 		UCharacterMovementComponent* Movement = It->GetCharacterMovement();
-		if (!Movement || !It->IsA<ARubberbandCharacter>() || It->GetLocalRole() != ROLE_SimulatedProxy) { continue; }
-		URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(Movement);
+		if (!Movement || !It->IsA<AObserverSmoothingCharacter>() || It->GetLocalRole() != ROLE_SimulatedProxy) { continue; }
+		UObserverSmoothingMovementComponent* Rubber = Cast<UObserverSmoothingMovementComponent>(Movement);
 		if (!Rubber) { continue; }
 		SaveSmoothing(*Rubber);
 		Rubber->bObserverResearchEnabled = true;
@@ -678,26 +678,26 @@ void URubberbandRecordingSubsystem::ApplySmoothingOverrides()
 	}
 }
 
-void URubberbandRecordingSubsystem::StartRecording()
+void UObserverSmoothingRecordingSubsystem::StartRecording()
 {
 	RunId = CVarRbRunId.GetValueOnGameThread();
 	Condition = CVarRbCondition.GetValueOnGameThread();
 	RoleTag = IsServer() ? FString(TEXT("server")) : TEXT("client_") + ClientId();
 	const FString Directory = FPaths::ConvertRelativePathToFull(
-		FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Experiments/Rubberband"), RbSafeName(RunId), RbSafeName(Condition)));
+		FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Experiments/ObserverSmoothing"), RbSafeName(RunId), RbSafeName(Condition)));
 	IFileManager::Get().MakeDirectory(*Directory, true);
 	if (IFileManager::Get().FileExists(*FPaths::Combine(Directory, RoleTag + TEXT("_meta.json"))))
 	{
 		BlockedKey = RunId + TEXT("/") + Condition;
-		UE_LOG(LogRubberbandRecorder, Error, TEXT("Rubberband recording %s already exists for %s. Use a new rb.RunId."), *Directory, *RoleTag);
+		UE_LOG(LogObserverSmoothingRecorder, Error, TEXT("ObserverSmoothing recording %s already exists for %s. Use a new rb.RunId."), *Directory, *RoleTag);
 		return;
 	}
 	const FString Readme = FPaths::Combine(Directory, TEXT("README.md"));
 	if (!IFileManager::Get().FileExists(*Readme))
 	{
 		FFileHelper::SaveStringToFile(FString::Printf(
-			TEXT("# Rubberband B recording\n\n")
-			TEXT("- Generated by: URubberbandRecordingSubsystem (rb.Record 1)\n")
+			TEXT("# ObserverSmoothing B recording\n\n")
+			TEXT("- Generated by: UObserverSmoothingRecordingSubsystem (rb.Record 1)\n")
 			TEXT("- Purpose: rubber-banding mitigation (B) baseline/adaptive smoothing measurement\n")
 			TEXT("- Created (UTC): %s\n- RunId: %s\n- Condition: %s\n\n")
 			TEXT("## Files and usage\n\n")
@@ -713,25 +713,25 @@ void URubberbandRecordingSubsystem::StartRecording()
 	if (!Files.Open(Directory, 4096)) { BlockedKey = RunId + TEXT("/") + Condition; return; }
 	bRecording = true; FlushTime = FPlatformTime::Seconds(); RecordingStartTime = FlushTime; Corrections.Reset();
 	WriteMeta(TEXT("Recording"));
-	UE_LOG(LogRubberbandRecorder, Log, TEXT("Rubberband recording started: %s (%s)"), *Directory, *RoleTag);
+	UE_LOG(LogObserverSmoothingRecorder, Log, TEXT("ObserverSmoothing recording started: %s (%s)"), *Directory, *RoleTag);
 }
 
-void URubberbandRecordingSubsystem::StopRecording(const FString& Reason)
+void UObserverSmoothingRecordingSubsystem::StopRecording(const FString& Reason)
 {
 	if (!bRecording) { return; }
 	if (Reason == TEXT("WriteFailed"))
 	{
 		BlockedKey = RunId + TEXT("/") + Condition;
-		UE_LOG(LogRubberbandRecorder, Error, TEXT("Rubberband recording failed for %s. Use a new rb.RunId (files are never mixed)."), *BlockedKey);
+		UE_LOG(LogObserverSmoothingRecorder, Error, TEXT("ObserverSmoothing recording failed for %s. Use a new rb.RunId (files are never mixed)."), *BlockedKey);
 	}
 	Files.Flush();
 	WriteMeta(Reason);
 	Files.Close();
 	bRecording = false;
-	UE_LOG(LogRubberbandRecorder, Log, TEXT("Rubberband recording stopped (%s, %s)"), *RoleTag, *Reason);
+	UE_LOG(LogObserverSmoothingRecorder, Log, TEXT("ObserverSmoothing recording stopped (%s, %s)"), *RoleTag, *Reason);
 }
 
-void URubberbandRecordingSubsystem::Deinitialize()
+void UObserverSmoothingRecordingSubsystem::Deinitialize()
 {
 	StopRecording(TEXT("WorldEnd"));
 	RestoreAllSmoothing();
@@ -740,7 +740,7 @@ void URubberbandRecordingSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
-void URubberbandRecordingSubsystem::SampleCharacters(float DeltaTime)
+void UObserverSmoothingRecordingSubsystem::SampleCharacters(float DeltaTime)
 {
 	const double Host = FPlatformTime::Seconds(), Server = ServerTime();
 	const bool bServer = IsServer();
@@ -748,7 +748,7 @@ void URubberbandRecordingSubsystem::SampleCharacters(float DeltaTime)
 	for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
 	{
 		const ACharacter& Character = **It;
-		if (!Character.IsA<ARubberbandCharacter>()) { continue; }
+		if (!Character.IsA<AObserverSmoothingCharacter>()) { continue; }
 		const int32 PlayerId = RbPlayerIdOf(Character);
 		const UCharacterMovementComponent* Movement = Character.GetCharacterMovement();
 		if (PlayerId < 0 || !Movement) { continue; }
@@ -763,7 +763,7 @@ void URubberbandRecordingSubsystem::SampleCharacters(float DeltaTime)
 			continue;
 		}
 		const FCorrectionState* State = Corrections.Find(PlayerId);
-		const URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(Movement);
+		const UObserverSmoothingMovementComponent* Rubber = Cast<UObserverSmoothingMovementComponent>(Movement);
 		FVector Ghost;
 		Files.Add(RoleTag + TEXT("_samples.csv"),
 			RbSampleHeader + TEXT(",CapsuleX,CapsuleY,CapsuleZ,VisualX,VisualY,VisualZ,VelX,VelY,VelZ,SmoothingMode,SmoothLocationTime,CorrectionCount,LastCorrectionDist,Variant,Jitter,RateLimited,GhostX,GhostY,GhostZ"),
@@ -775,10 +775,10 @@ void URubberbandRecordingSubsystem::SampleCharacters(float DeltaTime)
 	}
 }
 
-void URubberbandRecordingSubsystem::RecordCorrection(const ACharacter& Character, const FVector& OldLocation, const FVector& NewLocation,
+void UObserverSmoothingRecordingSubsystem::RecordCorrection(const ACharacter& Character, const FVector& OldLocation, const FVector& NewLocation,
 	float Speed, float ServerStateTime, float Jitter, float ArrivalGap)
 {
-	if (!bRecording || IsServer() || !RubberbandResearchScope::IsC(GetWorld()) || !Character.IsA<ARubberbandCharacter>()) { return; }
+	if (!bRecording || IsServer() || !ObserverSmoothingResearchScope::IsC(GetWorld()) || !Character.IsA<AObserverSmoothingCharacter>()) { return; }
 	const UCharacterMovementComponent* Movement = Character.GetCharacterMovement();
 	const float Distance = FVector::Dist(OldLocation, NewLocation);
 	FCorrectionState& State = Corrections.FindOrAdd(RbPlayerIdOf(Character));
@@ -795,9 +795,9 @@ void URubberbandRecordingSubsystem::RecordCorrection(const ACharacter& Character
 			Movement ? *RbVariant(*Movement) : TEXT("?"), Jitter, ArrivalGap));
 }
 
-void URubberbandRecordingSubsystem::RecordScriptEvent(const APawn& Pawn, const FString& Event, int32 Loop, int32 StepIndex, FName StepName)
+void UObserverSmoothingRecordingSubsystem::RecordScriptEvent(const APawn& Pawn, const FString& Event, int32 Loop, int32 StepIndex, FName StepName)
 {
-	if (!bRecording || !RubberbandResearchScope::IsC(GetWorld()) || !Pawn.IsA<ARubberbandCharacter>()) { return; }
+	if (!bRecording || !ObserverSmoothingResearchScope::IsC(GetWorld()) || !Pawn.IsA<AObserverSmoothingCharacter>()) { return; }
 	Files.Add(RoleTag + TEXT("_script.csv"),
 		TEXT("RunId,Condition,PlayerId,HostTime,ServerTime,Event,Loop,StepIndex,StepName,PosX,PosY,PosZ"),
 		FString::Printf(TEXT("%s,%s,%d,%.6f,%.6f,%s,%d,%d,%s,%s"),
@@ -805,7 +805,7 @@ void URubberbandRecordingSubsystem::RecordScriptEvent(const APawn& Pawn, const F
 			*FSharpRecordingFiles::Csv(Event), Loop, StepIndex, *FSharpRecordingFiles::Csv(StepName.ToString()), *RbVec(Pawn.GetActorLocation())));
 }
 
-void URubberbandRecordingSubsystem::WriteMeta(const FString& Outcome) const
+void UObserverSmoothingRecordingSubsystem::WriteMeta(const FString& Outcome) const
 {
 	const UWorld* World = GetWorld();
 	FString Emulation = TEXT("{}");

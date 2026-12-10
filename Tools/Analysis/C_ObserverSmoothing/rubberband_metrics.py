@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rubber-banding mitigation (B) metrics: how a remote character looks on each client.
 
-Input: folders written by URubberbandRecordingSubsystem
+Input: folders written by UObserverSmoothingRecordingSubsystem
     Saved/Experiments/Rubberband/<RunId>/<Condition>/{server_samples.csv, client_<Id>_samples.csv, client_<Id>_corrections.csv}
 Every folder below the given roots that contains server_samples.csv is one condition.
 

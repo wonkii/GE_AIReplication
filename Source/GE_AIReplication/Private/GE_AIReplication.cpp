@@ -5,7 +5,7 @@
 
 #if WITH_EDITOR
 #include "Gameplay/Combat/ReactionEnvironmentComponent.h"
-#include "Research/OwnerRecovery/Experiments/LocalRubberbandComparisonSubsystem.h"
+#include "Research/OwnerRecovery/Experiments/OwnerRecoveryComparisonSubsystem.h"
 #include "ComponentVisualizer.h"
 #include "Components/CapsuleComponent.h"
 #include "Editor/UnrealEdEngine.h"
@@ -51,7 +51,7 @@ class FGEAIReplicationModule final : public FDefaultGameModuleImpl
 {
     void StartupModule() override
     {
-        ULocalRubberbandComparisonSubsystem::RegisterTxWorkerStartup();
+        UOwnerRecoveryComparisonSubsystem::RegisterTxWorkerStartup();
         if (GUnrealEd) RegisterVisualizer();
         else FCoreDelegates::GetOnPostEngineInit().AddRaw(this, &FGEAIReplicationModule::RegisterVisualizer);
     }

@@ -3,11 +3,11 @@
 // Typed in the window of the character that should move (Client B). The other client worlds (Client A)
 // get the incoming lag/loss of each condition through their NetDriver, so no editor setting changes are needed.
 
-#include "RubberbandInputScriptComponent.h"
-#include "Research/ObserverSmoothing/CMC/RubberbandMovementComponent.h"
-#include "Research/ObserverSmoothing/Core/RubberbandResearchScope.h"
-#include "RubberbandRecordingSubsystem.h"
-#include "Research/ObserverSmoothing/CMC/RubberbandCharacter.h"
+#include "ObserverSmoothingInputScriptComponent.h"
+#include "Research/ObserverSmoothing/CMC/ObserverSmoothingMovementComponent.h"
+#include "Research/ObserverSmoothing/Core/ObserverSmoothingResearchScope.h"
+#include "ObserverSmoothingRecordingSubsystem.h"
+#include "Research/ObserverSmoothing/CMC/ObserverSmoothingCharacter.h"
 #include "Engine/Engine.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
@@ -16,10 +16,10 @@
 #include "Misc/DateTime.h"
 #include "TimerManager.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogRubberbandBatch, Log, All);
+DEFINE_LOG_CATEGORY_STATIC(LogObserverSmoothingBatch, Log, All);
 
 // Named namespace: unity builds merge anonymous namespaces of neighbouring .cpp files.
-namespace RubberbandBatchDetail
+namespace ObserverSmoothingBatchDetail
 {
 	struct FBatchJob
 	{
@@ -39,7 +39,7 @@ namespace RubberbandBatchDetail
 	struct FBatchState
 	{
 		TWeakObjectPtr<UWorld> World;
-		TWeakObjectPtr<URubberbandInputScriptComponent> Script;
+		TWeakObjectPtr<UObserverSmoothingInputScriptComponent> Script;
 		TArray<FBatchJob> Jobs;
 		int32 Index = 0, Loops = 3;
 		FString BatchId, SmoothTime = TEXT("0.06");
@@ -57,10 +57,10 @@ namespace RubberbandBatchDetail
 	};
 	TUniquePtr<FBatchState> Batch;
 
-	float EffectiveGain(const FBatchJob& Job) { return Job.AdaGain >= 0.f ? Job.AdaGain : GetDefault<URubberbandMovementComponent>()->JitterGain; }
-	float EffectiveMaxTime(const FBatchJob& Job) { return Job.AdaMaxTime > 0.f ? Job.AdaMaxTime : GetDefault<URubberbandMovementComponent>()->MaxSmoothTime; }
+	float EffectiveGain(const FBatchJob& Job) { return Job.AdaGain >= 0.f ? Job.AdaGain : GetDefault<UObserverSmoothingMovementComponent>()->JitterGain; }
+	float EffectiveMaxTime(const FBatchJob& Job) { return Job.AdaMaxTime > 0.f ? Job.AdaMaxTime : GetDefault<UObserverSmoothingMovementComponent>()->MaxSmoothTime; }
 
-	float EffectiveBufDelay(const FBatchJob& Job) { return Job.BufDelay > 0.f ? Job.BufDelay : GetDefault<URubberbandMovementComponent>()->BufferDelay; }
+	float EffectiveBufDelay(const FBatchJob& Job) { return Job.BufDelay > 0.f ? Job.BufDelay : GetDefault<UObserverSmoothingMovementComponent>()->BufferDelay; }
 
 	/** Same labels as the recorder's Variant column: Dis, Lin, Exp, Exp-0.15, Ada, Ada-T, Ada-R, Ada-T-m0.40-g12.0, Buf-0.10, Buf-A. */
 	FString VariantName(const FBatchJob& Job, const FString& DefaultTime)
@@ -69,7 +69,7 @@ namespace RubberbandBatchDetail
 		if (Job.Mode == 3)
 		{
 			const FString Name = Job.bUseTime && Job.bUseRate ? TEXT("Ada") : Job.bUseTime ? TEXT("Ada-T") : Job.bUseRate ? TEXT("Ada-R") : TEXT("Ada-0");
-			return Job.bUseTime ? Name + URubberbandMovementComponent::TuningLabel(EffectiveGain(Job), EffectiveMaxTime(Job)) : Name;
+			return Job.bUseTime ? Name + UObserverSmoothingMovementComponent::TuningLabel(EffectiveGain(Job), EffectiveMaxTime(Job)) : Name;
 		}
 		if (Job.Mode == 0) { return TEXT("Dis"); }
 		const FString Name = Job.Mode == 1 ? TEXT("Lin") : Job.Mode == 2 ? TEXT("Exp") : TEXT("Keep");
@@ -180,7 +180,7 @@ namespace RubberbandBatchDetail
 		for (const FWorldContext& Context : GEngine->GetWorldContexts())
 		{
 			UWorld* Viewer = Context.World();
-			if (!RubberbandResearchScope::IsC(Viewer) || Viewer == MovingWorld || Viewer->WorldType != EWorldType::PIE
+			if (!ObserverSmoothingResearchScope::IsC(Viewer) || Viewer == MovingWorld || Viewer->WorldType != EWorldType::PIE
 				|| Viewer->GetNetMode() != NM_Client || !Viewer->GetNetDriver()) { continue; }
 			UNetDriver* Driver = Viewer->GetNetDriver();
 			if (!Batch->SavedEmulation.Contains(Driver)) { Batch->SavedEmulation.Add(Driver, Driver->PacketSimulationSettings); }
@@ -213,7 +213,7 @@ namespace RubberbandBatchDetail
 			World->GetTimerManager().ClearTimer(Batch->WanderTimer);
 		}
 		FWorldDelegates::OnWorldCleanup.Remove(Batch->CleanupHandle);
-		if (URubberbandInputScriptComponent* Script = Batch->Script.Get())
+		if (UObserverSmoothingInputScriptComponent* Script = Batch->Script.Get())
 		{
 			Script->bStopRecordingOnComplete = false; // no delayed global write after restoration
 			Script->StopScript(TEXT("BatchEnd"));
@@ -224,8 +224,8 @@ namespace RubberbandBatchDetail
 			for (const FWorldContext& Context : GEngine->GetWorldContexts())
 			{
 				UWorld* W = Context.World();
-				if (RubberbandResearchScope::IsC(W) && W->WorldType == EWorldType::PIE)
-					if (auto* Recorder = W->GetSubsystem<URubberbandRecordingSubsystem>()) { Recorder->EndBatchRecording(Reason); }
+				if (ObserverSmoothingResearchScope::IsC(W) && W->WorldType == EWorldType::PIE)
+					if (auto* Recorder = W->GetSubsystem<UObserverSmoothingRecordingSubsystem>()) { Recorder->EndBatchRecording(Reason); }
 			}
 		}
 #if DO_ENABLE_NET_TEST
@@ -241,14 +241,14 @@ namespace RubberbandBatchDetail
 				V->Set(*Pair.Value.Value, static_cast<EConsoleVariableFlags>(V->GetFlags() & ECVF_SetByMask));
 			}
 		}
-		UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch %s: %s (%d/%d runs). Analyse: python Tools/Analysis/C_ObserverSmoothing/rubberband_metrics.py Saved/Experiments/Rubberband --batch %s, then python Tools/Analysis/C_ObserverSmoothing/rubberband_sweep_plot.py <metrics output folder>"),
+		UE_LOG(LogObserverSmoothingBatch, Display, TEXT("rb.Batch %s: %s (%d/%d runs). Analyse: python Tools/Analysis/C_ObserverSmoothing/rubberband_metrics.py Saved/Experiments/ObserverSmoothing --batch %s, then python Tools/Analysis/C_ObserverSmoothing/rubberband_sweep_plot.py <metrics output folder>"),
 			*Batch->BatchId, *Reason, Batch->Index, Batch->Jobs.Num(), *Batch->BatchId);
 		Batch.Reset();
 	}
 
 	void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources)
 	{
-		if (Batch && RubberbandResearchScope::IsC(World) && World->WorldType == EWorldType::PIE)
+		if (Batch && ObserverSmoothingResearchScope::IsC(World) && World->WorldType == EWorldType::PIE)
 		{
 			Finish(TEXT("WorldEnd"));
 		}
@@ -266,7 +266,7 @@ namespace RubberbandBatchDetail
 	void BatchStep()
 	{
 		UWorld* World = Batch ? Batch->World.Get() : nullptr;
-		URubberbandInputScriptComponent* Script = Batch ? Batch->Script.Get() : nullptr;
+		UObserverSmoothingInputScriptComponent* Script = Batch ? Batch->Script.Get() : nullptr;
 		if (!World || !Script) { Finish(TEXT("Aborted (world or character gone)")); return; }
 		const double Now = World->GetRealTimeSeconds();
 		const double Elapsed = Now - Batch->PhaseStart;
@@ -297,7 +297,7 @@ namespace RubberbandBatchDetail
 			SetVariable(TEXT("rb.MoveSpeed"), FString::SanitizeFloat(Job.MoveSpeed));
 			SetVariable(TEXT("rb.Hitch.Ms"), FString::SanitizeFloat(Job.HitchMs));
 			SetVariable(TEXT("rb.Hitch.Prob"), FString::SanitizeFloat(Job.HitchProb));
-			UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch [%d/%d] %s%s %s: incoming lag %d-%d ms%s loss %d%% on %d viewer(s)"),
+			UE_LOG(LogObserverSmoothingBatch, Display, TEXT("rb.Batch [%d/%d] %s%s %s: incoming lag %d-%d ms%s loss %d%% on %d viewer(s)"),
 				Batch->Index + 1, Batch->Jobs.Num(), *Job.Prefix, *Job.Condition, *VariantName(Job, Batch->SmoothTime), Job.LagMin, Job.LagMax,
 				Job.bWander ? *FString::Printf(TEXT(" (drifting, period %.1f s, spread %d ms)"), Job.WanderPeriod, Job.WanderSpreadMs) : TEXT(""), Job.Loss, Viewers);
 			if (Viewers == 0) { Finish(TEXT("No other client window (use Play As Client, 2 players, single process)")); return; }
@@ -342,21 +342,21 @@ namespace RubberbandBatchDetail
 		TArray<FString> Items; Text.ParseIntoArray(Items, TEXT(","), true); return Items;
 	}
 
-	URubberbandInputScriptComponent* FindScript(UWorld* World, const TCHAR* Command)
+	UObserverSmoothingInputScriptComponent* FindScript(UWorld* World, const TCHAR* Command)
 	{
-		if (!RubberbandResearchScope::IsC(World) || World->WorldType != EWorldType::PIE || World->GetNetMode() != NM_Client)
+		if (!ObserverSmoothingResearchScope::IsC(World) || World->WorldType != EWorldType::PIE || World->GetNetMode() != NM_Client)
 		{
-			UE_LOG(LogRubberbandBatch, Warning, TEXT("%s: use a client in Lv_Rubberband single-process PIE"), Command); return nullptr;
+			UE_LOG(LogObserverSmoothingBatch, Warning, TEXT("%s: use a client in Lv_ObserverSmoothing single-process PIE"), Command); return nullptr;
 		}
 		APlayerController* Controller = World->GetFirstPlayerController();
-		URubberbandInputScriptComponent* Script = Controller && Controller->GetPawn()
-			? Controller->GetPawn()->FindComponentByClass<URubberbandInputScriptComponent>() : nullptr;
-		if (Batch) { UE_LOG(LogRubberbandBatch, Warning, TEXT("%s: a batch is already running (rb.Batch.Stop to cancel)"), Command); return nullptr; }
-		if (!Script || !Controller->GetPawn()->IsA<ARubberbandCharacter>())
-		{ UE_LOG(LogRubberbandBatch, Warning, TEXT("%s: type it in the window of the C research character"), Command); return nullptr; }
+		UObserverSmoothingInputScriptComponent* Script = Controller && Controller->GetPawn()
+			? Controller->GetPawn()->FindComponentByClass<UObserverSmoothingInputScriptComponent>() : nullptr;
+		if (Batch) { UE_LOG(LogObserverSmoothingBatch, Warning, TEXT("%s: a batch is already running (rb.Batch.Stop to cancel)"), Command); return nullptr; }
+		if (!Script || !Controller->GetPawn()->IsA<AObserverSmoothingCharacter>())
+		{ UE_LOG(LogObserverSmoothingBatch, Warning, TEXT("%s: type it in the window of the C research character"), Command); return nullptr; }
 		const auto* Record = IConsoleManager::Get().FindConsoleVariable(TEXT("rb.Record"));
 		if (Script->IsRunning() || Script->bStopRecordingOnComplete || (Record && Record->GetInt() != 0))
-		{ UE_LOG(LogRubberbandBatch, Warning, TEXT("%s: stop existing script/recording first"), Command); return nullptr; }
+		{ UE_LOG(LogObserverSmoothingBatch, Warning, TEXT("%s: stop existing script/recording first"), Command); return nullptr; }
 		return Script;
 	}
 
@@ -366,11 +366,11 @@ namespace RubberbandBatchDetail
 		for (const FString& Name : Conditions)
 		{
 			FBatchJob Parsed;
-			if (!ParseCondition(Name, Parsed)) { UE_LOG(LogRubberbandBatch, Warning, TEXT("rb.Batch: unknown condition '%s' (N0, L200, J100-300, W100-300, W100-300-S10-T2, L200-P3)"), *Name); return false; }
+			if (!ParseCondition(Name, Parsed)) { UE_LOG(LogObserverSmoothingBatch, Warning, TEXT("rb.Batch: unknown condition '%s' (N0, L200, J100-300, W100-300, W100-300-S10-T2, L200-P3)"), *Name); return false; }
 			for (const FString& Mode : Modes)
 			{
 				FBatchJob Job = Parsed;
-				if (!ParseMode(Mode, Job)) { UE_LOG(LogRubberbandBatch, Warning, TEXT("rb.Batch: unknown mode '%s' (0,1,2,3,3t,3r,2@0.15,3t:m0.40:g12,4@0.10,4a)"), *Mode); return false; }
+				if (!ParseMode(Mode, Job)) { UE_LOG(LogObserverSmoothingBatch, Warning, TEXT("rb.Batch: unknown mode '%s' (0,1,2,3,3t,3r,2@0.15,3t:m0.40:g12,4@0.10,4a)"), *Mode); return false; }
 				Job.Prefix = Prefix;
 				State.Jobs.Add(Job);
 			}
@@ -378,7 +378,7 @@ namespace RubberbandBatchDetail
 		return true;
 	}
 
-	void Begin(UWorld* World, URubberbandInputScriptComponent* Script, TUniquePtr<FBatchState> State, const TCHAR* IdFormat)
+	void Begin(UWorld* World, UObserverSmoothingInputScriptComponent* Script, TUniquePtr<FBatchState> State, const TCHAR* IdFormat)
 	{
 		State->World = World; State->Script = Script;
 		State->BatchId = FDateTime::Now().ToString(IdFormat);
@@ -393,14 +393,14 @@ namespace RubberbandBatchDetail
 		for (const FWorldContext& Context : GEngine->GetWorldContexts())
 		{
 			UWorld* W = Context.World();
-			if (!RubberbandResearchScope::IsC(W) || W->WorldType != EWorldType::PIE || !W->GetNetDriver()) { continue; }
+			if (!ObserverSmoothingResearchScope::IsC(W) || W->WorldType != EWorldType::PIE || !W->GetNetDriver()) { continue; }
 			UNetDriver* Driver = W->GetNetDriver();
 			Batch->SavedEmulation.Add(Driver, Driver->PacketSimulationSettings);
 			Driver->SetPacketSimulationSettings(FPacketSimulationSettings());
 		}
 #endif
 		World->GetTimerManager().SetTimer(Batch->Timer, FTimerDelegate::CreateStatic(&BatchStep), 0.1f, true);
-		UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch %s: %d runs x %d loops (about %.0f min)"),
+		UE_LOG(LogObserverSmoothingBatch, Display, TEXT("rb.Batch %s: %d runs x %d loops (about %.0f min)"),
 			*Batch->BatchId, Batch->Jobs.Num(), Batch->Loops, Batch->Jobs.Num() * (Batch->Loops * 17.0 + 9.0) / 60.0);
 	}
 
@@ -410,7 +410,7 @@ namespace RubberbandBatchDetail
 		TEXT("Modes: 0 Dis, 1 Lin, 2 Exp, 3 Ada (3t time only, 3r rate only), @time per mode e.g. 2@0.15, tuning e.g. 3t:m0.40:g12, 4@0.10 / 4a buffer"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
-			URubberbandInputScriptComponent* Script = FindScript(World, TEXT("rb.Batch"));
+			UObserverSmoothingInputScriptComponent* Script = FindScript(World, TEXT("rb.Batch"));
 			if (!Script) { return; }
 			TUniquePtr<FBatchState> State = MakeUnique<FBatchState>();
 			State->Loops = Args.Num() > 0 ? FMath::Max(1, FCString::Atoi(*Args[0])) : 3;
@@ -448,7 +448,7 @@ namespace RubberbandBatchDetail
 		TEXT("J: L200,J190-210..J50-350 x Exp,Ada-T | T: N0,J50-150,J100-300 x Exp 0.06/0.10/0.15/0.25/0.40, Ada-T | A: N0,J100-300 x Ada-T tuning"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
-			URubberbandInputScriptComponent* Script = FindScript(World, TEXT("rb.Plan"));
+			UObserverSmoothingInputScriptComponent* Script = FindScript(World, TEXT("rb.Plan"));
 			if (!Script) { return; }
 			const int32 Repeats = Args.Num() > 0 ? FMath::Max(1, FCString::Atoi(*Args[0])) : 3;
 			const TArray<FString> Groups = SplitList(Args.Num() > 1 ? Args[1] : FString(TEXT("J,T,A")));
@@ -460,7 +460,7 @@ namespace RubberbandBatchDetail
 				{
 					const FPlanGroup* Group = nullptr;
 					for (const FPlanGroup& Candidate : PlanGroups) { if (Key.Equals(Candidate.Key, ESearchCase::IgnoreCase)) { Group = &Candidate; } }
-					if (!Group) { UE_LOG(LogRubberbandBatch, Warning, TEXT("rb.Plan: unknown group '%s' (J, T, A, B, K, L, S, H, C, R)"), *Key); return; }
+					if (!Group) { UE_LOG(LogObserverSmoothingBatch, Warning, TEXT("rb.Plan: unknown group '%s' (J, T, A, B, K, L, S, H, C, R)"), *Key); return; }
 					const FString Prefix = FString::Printf(TEXT("r%d%s_"), Repeat, Group->Key);
 					const int32 First = State->Jobs.Num();
 					if (!AddJobs(*State, SplitList(Group->Conditions), SplitList(Group->Modes), Prefix)) { return; }
@@ -480,4 +480,4 @@ namespace RubberbandBatchDetail
 }
 
 
-bool RubberbandResearchScope::IsBatchActive() { return static_cast<bool>(RubberbandBatchDetail::Batch); }
+bool ObserverSmoothingResearchScope::IsBatchActive() { return static_cast<bool>(ObserverSmoothingBatchDetail::Batch); }
