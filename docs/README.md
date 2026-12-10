@@ -5,6 +5,8 @@
 
 - **현행 로컬 러버밴딩:** [단일 TX Loss 완화 — 사양](LocalRubberband/05_TX_Recovery.md) · [실행 및 실험](LocalRubberband/02_Experiment_Guide.md) · [실측 결과](LocalRubberband/03_Experiment_Results.md) · [후속 계획](LocalRubberband/04_Research_Roadmap.md)
 - **개발 이력:** [누적 개발 기록](LocalRubberband/01_Development_History.md) · [선행 연구](LocalRubberband/00_Pre_RAVS_Research.md) · [통합 정리 기록](LocalRubberband/06_Cleanup_Audit.md) · [옛 RAVS 가이드(보관)](Legacy/Ravs/README.md)
+- **Lv_Jang 두 창 100 ms 탭 비교** · 소유자 창에서 세 전송 방식과 네 회선을 한 번에 실행하는 [관찰·측정 개발 명세](NetworkMovement/CMC_100ms_탭_두창_비교_실험명세.md)
+- **네트워크 달리기 실험** · 같은 달리기 입력에서 별도 RPC와 이동 데이터 방식의 서버·소유자 위치 오차를 측정한다. [지터·손실 9조건 개발 명세](NetworkMovement/CMC_Baseline_컴포넌트비교_개발명세.md)
 
 - **현재 첫 구현:** [Player 공격 → Enemy 긴 Root Motion 피격 → 벽 충돌 기준선](RootMotion_피격_벽충돌_기준선/README.md)
 - **관절 분석 도구:** [관절 추출·PELT 개발 단계와 디버그 테스트](RootMotion_피격_벽충돌_기준선/08_관절추출_PELT_개발계획과테스트.md)

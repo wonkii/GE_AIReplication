@@ -18,6 +18,8 @@ public:
 	
 	/** Constructor */
 	AGE_AIReplicationGameMode();
+	virtual FString InitNewPlayer(APlayerController* NewPlayerController, const FUniqueNetIdRepl& UniqueId,
+		const FString& Options, const FString& Portal) override;
 	virtual void HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer) override;
 };
 
