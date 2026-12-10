@@ -42,7 +42,7 @@ struct FHitWallTourSmoke
         if(Stage==0)
         {
             OriginalPawn=PC->GetPawn()->GetActorTransform(); OriginalView=PC->GetViewTarget();
-            GEngine->Exec(W,TEXT("ReactionWarp.Mode MultiPhase AllowDraft=1 Library=/Game/Combat/Analysis/DA_HitReaction_Front_PELT Policy=/Game/Combat/Analysis/DA_ReactionWarp_Front_Draft"));
+            GEngine->Exec(W,TEXT("ReactionWarp.Mode MultiPhase AllowDraft=1 Library=/Game/Gameplay/Combat/Analysis/DA_HitReaction_Front_PELT Policy=/Game/Gameplay/Combat/Analysis/DA_ReactionWarp_Front_Draft"));
             GEngine->Exec(W,TEXT("ReactionWarp.Stations IncludeDisabled=1"));
             GEngine->Exec(W,TEXT("ReactionWarp.Tour mode=MultiPhase baseline=Off gaps=100 IncludeDisabled=1 AllowDraft=1"));
             if(!S->IsRunning()) { Finish(false,TEXT("start")); return false; }

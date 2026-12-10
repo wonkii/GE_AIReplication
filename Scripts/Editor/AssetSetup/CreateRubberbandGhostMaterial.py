@@ -1,4 +1,4 @@
-"""Creates /Game/YHJ/Rubberband/M_RbGhost for the video overlay (rb.Ghost.Draw 2).
+"""Creates /Game/Research/ObserverSmoothing/Materials/M_RbGhost for the video overlay (rb.Ghost.Draw 2).
 
 Translucent, unlit, no depth test (the red ghost body shows through the real mesh), parameters Color and Opacity.
 Run once inside the editor: Output Log > Cmd > Python, then
@@ -7,7 +7,7 @@ Run once inside the editor: Output Log > Cmd > Python, then
 """
 import unreal
 
-FOLDER, NAME = "/Game/YHJ/Rubberband", "M_RbGhost"
+FOLDER, NAME = "/Game/Research/ObserverSmoothing/Materials", "M_RbGhost"
 path = f"{FOLDER}/{NAME}"
 
 if unreal.EditorAssetLibrary.does_asset_exist(path):

@@ -20,7 +20,7 @@ describe_task(OUTPUT, 'Lv_Jang combat integration',
               'Scripts/Editor/AssetSetup/ConfigureJangCombat.py via Unreal Python',
               ['manifest.json: BP 연결·레벨 검증·삭제한 전용 에셋 목록'])
 LIB = unreal.EditorAssetLibrary
-ROOT = '/Game/Combat'
+ROOT = '/Game/Gameplay/Combat'
 
 
 def make_writable(asset_path):
@@ -67,13 +67,13 @@ def main():
         component.set_editor_property('combat_enabled', True)
         component.set_editor_property('hit_montage', unreal.load_asset(f'{ROOT}/Animations/AM_HitReaction_Front'))
 
-    configure_bp('/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter', unreal.MeleeAttackComponent,
+    configure_bp('/Game/Gameplay/Framework/Blueprints/BP_ThirdPersonCharacter', unreal.MeleeAttackComponent,
                  attack_settings, LIB.load_blueprint_class(f'{ROOT}/Animations/ABP_PlayerCombat'))
-    configure_bp('/Game/SharpMovementExperiment/Blueprints/BP_SharpEnemy', unreal.HitReactionComponent,
+    configure_bp('/Game/Research/SharpMovement/Blueprints/BP_SharpEnemy', unreal.HitReactionComponent,
                  reaction_settings, LIB.load_blueprint_class(f'{ROOT}/Animations/ABP_SharpCombat'))
 
     levels = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
-    assert levels.load_level('/Game/JWJ/Lv_Jang')
+    assert levels.load_level('/Game/Research/StateSync/Maps/Lv_Jang')
     actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors()
     enemies = [a for a in actors if isinstance(a, unreal.SharpEnemyCharacter)]
     assert len(enemies) == 3, f'Unexpected existing Enemy count: {len(enemies)}'
@@ -103,9 +103,9 @@ def main():
                 file.chmod(stat.S_IREAD | stat.S_IWRITE)
                 file.unlink()
     assert not any(legacy_root.rglob('*.uasset')) and not any(legacy_root.rglob('*.umap')), 'Retired demo package files remain'
-    manifest = {'map': '/Game/JWJ/Lv_Jang', 'existing_enemy_count': len(enemies),
-                'player': '/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter',
-                'enemy': '/Game/SharpMovementExperiment/Blueprints/BP_SharpEnemy',
+    manifest = {'map': '/Game/Research/StateSync/Maps/Lv_Jang', 'existing_enemy_count': len(enemies),
+                'player': '/Game/Gameplay/Framework/Blueprints/BP_ThirdPersonCharacter',
+                'enemy': '/Game/Research/SharpMovement/Blueprints/BP_SharpEnemy',
                 'shared_assets': list(LIB.list_assets(ROOT, True, False)), 'removed_demo_assets': old_assets,
                 'map_saved': False, 'status': 'configured'}
     (OUTPUT / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')

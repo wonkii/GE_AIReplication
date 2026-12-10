@@ -14,7 +14,7 @@
 4. **Standalone 또는 Listen Server 게임 창의 콘솔**에서 다음을 위에서부터 **한 줄씩 입력하고 매번 Enter**를 누른다. 현재 `Mode`와 `Compare` 구현은 명시적인 authority 게임 월드를 요구하므로 Editor Output Log의 일반 Editor 월드나 Client 창에서 입력하면 거부한다. 이는 현재 프로젝트 디버그 명령의 구현 제한이며, Client 화면 관찰을 금지하는 Unreal의 제약은 아니다.
 
 ```text
-ReactionWarp.Mode MultiPhase AllowDraft=1 Library=/Game/Combat/Analysis/DA_HitReaction_Front_PELT Policy=/Game/Combat/Analysis/DA_ReactionWarp_Front_Draft
+ReactionWarp.Mode MultiPhase AllowDraft=1 Library=/Game/Gameplay/Combat/Analysis/DA_HitReaction_Front_PELT Policy=/Game/Gameplay/Combat/Analysis/DA_ReactionWarp_Front_Draft
 hitwall.Probe 1
 hitwall.Hit
 ```
@@ -82,15 +82,15 @@ Play 전 Editor Output Log의 `Cmd`에서 가능한 작업은 `ReactionWarp.Vali
 정책 Asset이 없는 다른 checkout에서는 Editor Output Log의 **Cmd**로 생성한다. 기존 Asset 경로는 거부하므로 새 이름을 사용한다.
 
 ```text
-ReactionWarp.Migrate /Game/Combat/Analysis/DA_HitReaction_Front_PELT NewPolicy=/Game/Combat/Analysis/DA_ReactionWarp_Front_Draft
-ReactionWarp.Validate /Game/Combat/Analysis/DA_HitReaction_Front_PELT
+ReactionWarp.Migrate /Game/Gameplay/Combat/Analysis/DA_HitReaction_Front_PELT NewPolicy=/Game/Gameplay/Combat/Analysis/DA_ReactionWarp_Front_Draft
+ReactionWarp.Validate /Game/Gameplay/Combat/Analysis/DA_HitReaction_Front_PELT
 ReactionWarp.SelfTest
 ReactionWarp.Plan Candidate=Front BudgetCm=100 Policy=Balanced
 ReactionWarp.Plan Candidate=Front BudgetCm=100 Policy=Equal
 ReactionWarp.Preview latest
 ```
 
-`Front`는 기본 Library에서 `/Game/Combat/Animations/AM_HitReaction_Front`와 일치하는 유일한 후보 `Motion_43489b8f6672`에만 연결한다. 다른 후보는 실제 CandidateId와 Policy 경로를 지정한다. `Balanced`는 기본 정책, `Equal`은 동일 정책을 메모리에서 균등 비용으로 복사한 비교다. 승인 전 W0~W2는 DRAFT 진단이며 환경 sweep 통과를 의미하지 않는다.
+`Front`는 기본 Library에서 `/Game/Gameplay/Combat/Animations/AM_HitReaction_Front`와 일치하는 유일한 후보 `Motion_43489b8f6672`에만 연결한다. 다른 후보는 실제 CandidateId와 Policy 경로를 지정한다. `Balanced`는 기본 정책, `Equal`은 동일 정책을 메모리에서 균등 비용으로 복사한 비교다. 승인 전 W0~W2는 DRAFT 진단이며 환경 sweep 통과를 의미하지 않는다.
 
 현재 에셋 측정: 원래 투영 이동 **136.974cm**, 최대 측방 변위 **1.908cm / 0.20초**, 기본 MultiPhase 최소 용량 **68.487cm**. 실제 환경에서는 측방 포락선·벽 여유·전체 Capsule sweep가 추가된다. Blend/CMC로 실제 변위가 계획보다 작을 수 있으며 그 오차는 수치 solver 오차와 별도다.
 

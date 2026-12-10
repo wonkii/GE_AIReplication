@@ -24,11 +24,11 @@ function Wait-TestProcess($Process) {
 }
 $results = [ordered]@{}
 try {
-    $standalone = Start-TestProcess @('/Game/JWJ/Lv_Jang', '-game', '-SharpMode=EventOnly', '-SCCProvider=None', '-ExecCmds="t.MaxFPS 60,Combat.Smoke Server"') 'standalone.log'
+    $standalone = Start-TestProcess @('/Game/Research/StateSync/Maps/Lv_Jang', '-game', '-SharpMode=EventOnly', '-SCCProvider=None', '-ExecCmds="t.MaxFPS 60,Combat.Smoke Server"') 'standalone.log'
     Wait-TestProcess $standalone
     $results['standalone'] = (Get-Content -LiteralPath (Join-Path $taskDir 'standalone.log') -Raw) -match '\[JangCombatSmoke\] PASS Server'
     if (!$results['standalone']) { throw 'Standalone validation did not report PASS.' }
-    $server = Start-TestProcess @('/Game/JWJ/Lv_Jang', '-server', "-port=$Port", '-SharpMode=EventPredictor', '-SCCProvider=None', '-ExecCmds="t.MaxFPS 60,Combat.Smoke Server"') 'server.log'
+    $server = Start-TestProcess @('/Game/Research/StateSync/Maps/Lv_Jang', '-server', "-port=$Port", '-SharpMode=EventPredictor', '-SCCProvider=None', '-ExecCmds="t.MaxFPS 60,Combat.Smoke Server"') 'server.log'
     $client = $null
     $observer = $null
     try {

@@ -32,14 +32,14 @@ try {
     $results.offline = (Get-Content -LiteralPath (Join-Path $task 'offline.log') -Raw).Contains('[ReactionWarp] PASS Integration')
     if (!$results.offline) { throw 'Offline integration did not report PASS.' }
     if ($Standalone) {
-        $single = Start-WarpProcess @('/Game/JWJ/Lv_Jang', '-game', '-ExecCmds="t.MaxFPS 60,hitwall.Probe 1,ReactionWarp.Smoke Server Compare"') 'standalone.log'
+        $single = Start-WarpProcess @('/Game/Research/StateSync/Maps/Lv_Jang', '-game', '-ExecCmds="t.MaxFPS 60,hitwall.Probe 1,ReactionWarp.Smoke Server Compare"') 'standalone.log'
         $processes += $single
         Wait-WarpProcess $single
         $results.standalone = (Get-Content -LiteralPath (Join-Path $task 'standalone.log') -Raw).Contains('[ReactionWarpSmoke] PASS Server')
         if (!$results.standalone) { throw 'Standalone fixture did not report PASS.' }
     }
     if ($Network) {
-        $server = Start-WarpProcess @('/Game/JWJ/Lv_Jang', '-server', "-port=$Port", '-SharpMode=EventPredictor', '-ExecCmds="t.MaxFPS 60,hitwall.Probe 1,ReactionWarp.Smoke Server"') 'server.log'
+        $server = Start-WarpProcess @('/Game/Research/StateSync/Maps/Lv_Jang', '-server', "-port=$Port", '-SharpMode=EventPredictor', '-ExecCmds="t.MaxFPS 60,hitwall.Probe 1,ReactionWarp.Smoke Server"') 'server.log'
         $processes += $server
         $ready = $false
         for ($attempt=0; $attempt -lt 80; $attempt++) {

@@ -35,7 +35,7 @@ param(
 
     [string]$Editor = 'C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe',
     [string]$Project = '',           # 비우면 이 스크립트 기준 ..\GE_AIReplication.uproject
-    [string]$Map = '/Game/YHJ/Rubberband/Lv_Rubberband',
+    [string]$Map = '/Game/Research/ObserverSmoothing/Maps/Lv_Rubberband',
     [int]$Port = 7777,
 
     [int]$StartupTimeoutSec = 180,

@@ -13,8 +13,8 @@ sys.path.insert(0, str(PROJECT / 'Tools' / 'Analysis' / 'Common'))
 from task_readme import describe_task, task_id
 
 LAST_TASK = None
-DEFAULT_ASSET = '/Game/Combat/Animations/AM_HitReaction_Front'
-DEFAULT_MESH = '/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple'
+DEFAULT_ASSET = '/Game/Gameplay/Combat/Animations/AM_HitReaction_Front'
+DEFAULT_MESH = '/Game/Shared/Characters/Mannequins/Meshes/SKM_Manny_Simple'
 
 
 def read(path):
@@ -281,7 +281,7 @@ def validate(task):
 HELP = '''AnimAnalysis commands (Editor Output Log, command type Cmd; not Python):
   AnimAnalysis.Extract <asset> [Mesh=/Game/...] [Section=Default] [Hz=60] [Rate=1]
   AnimAnalysis.Analyze latest [Profile=<json>] [Penalty=3] [MinDuration=0.1] [Model=rbf]
-  AnimAnalysis.Build latest [Asset=/Game/Combat/Analysis/DA_MyCandidate]
+  AnimAnalysis.Build latest [Asset=/Game/Gameplay/Combat/Analysis/DA_MyCandidate]
   AnimAnalysis.Validate latest
   AnimAnalysis.Preview latest
   AnimAnalysis.SelfTest

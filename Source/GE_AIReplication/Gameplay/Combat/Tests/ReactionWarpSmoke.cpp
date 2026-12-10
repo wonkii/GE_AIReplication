@@ -106,8 +106,8 @@ struct FReactionWarpSmoke : TSharedFromThis<FReactionWarpSmoke>
             if (World->GetNetMode()!=NM_Standalone && World->GetNumPlayerControllers()<2) return true;
             auto* Warp=Enemy->FindComponentByClass<UReactionWarpComponent>();
             if (!Check(Warp!=nullptr,TEXT("Warp component fixture"))) return true;
-            Warp->Library=LoadObject<UHitWallReactionLibrary>(nullptr,TEXT("/Game/Combat/Analysis/DA_HitReaction_Front_PELT"));
-            Warp->Policy=LoadObject<UReactionWarpPolicy>(nullptr,TEXT("/Game/Combat/Analysis/DA_ReactionWarp_Front_Draft"));
+            Warp->Library=LoadObject<UHitWallReactionLibrary>(nullptr,TEXT("/Game/Gameplay/Combat/Analysis/DA_HitReaction_Front_PELT"));
+            Warp->Policy=LoadObject<UReactionWarpPolicy>(nullptr,TEXT("/Game/Gameplay/Combat/Analysis/DA_ReactionWarp_Front_Draft"));
             Warp->bAllowDraftSession=true; Warp->bEnableWarp=true; Warp->Mode=EReactionWarpMode::MultiPhase;
             FHitWallReactionCandidate C; FString Error;
             if (!Check(Warp->ResolveCandidate(C,Error),*Error)) return true;

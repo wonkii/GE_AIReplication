@@ -173,7 +173,7 @@ UE 에디터의 일반 편집 상태에서 File > Execute Python Script로 `Scri
 py "C:/Unreal Projects/GE_AIReplication/Scripts/LocalRubberband/RunLocalRubberband.py"
 ```
 
-자동으로 기존 `/Game/SCB/LocalRubberband/Lv_LocalRubberband`를 열고, Clean BP/CMC/InputScript 및 GameMode Default Pawn을 검사한다. 맵의 실제 스폰도 검사한다. 기존 에셋을 생성/복제/저장하지 않는다. 맵 전환 전에 미저장 파일이 있으면 중단한다. Slate post-tick 콜백으로 진행하므로 에디터를 막는 sleep 루프는 사용하지 않는다. 각 조건은 새 PIE 세션으로 실행하며 첫 번째 클라이언트 월드(이름 순 정렬)를 자동 선택하고 `lrb.Run`을 호출한다. 두 번째 클라이언트는 자동 입력하지 않는다. 각 조건의 새 로그 폴더 및 양측 완료 파일을 확인하고 종료 후 다음 세션을 시작한다. 맵의 PlayerStart 배정은 엔진에 맡기며 같은 초기 좌표를 강제로 보장하지 않는다. `InitialClientLocation`을 결과에 기록한다.
+자동으로 기존 `/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberband`를 열고, Clean BP/CMC/InputScript 및 GameMode Default Pawn을 검사한다. 맵의 실제 스폰도 검사한다. 기존 에셋을 생성/복제/저장하지 않는다. 맵 전환 전에 미저장 파일이 있으면 중단한다. Slate post-tick 콜백으로 진행하므로 에디터를 막는 sleep 루프는 사용하지 않는다. 각 조건은 새 PIE 세션으로 실행하며 첫 번째 클라이언트 월드(이름 순 정렬)를 자동 선택하고 `lrb.Run`을 호출한다. 두 번째 클라이언트는 자동 입력하지 않는다. 각 조건의 새 로그 폴더 및 양측 완료 파일을 확인하고 종료 후 다음 세션을 시작한다. 맵의 PlayerStart 배정은 엔진에 맡기며 같은 초기 좌표를 강제로 보장하지 않는다. `InitialClientLocation`을 결과에 기록한다.
 
 ##### 기본 계획 (15개 PIE 실행)
 - Smoke: N0 In 1회(1루프)
@@ -216,8 +216,8 @@ python -m unittest discover -s Scripts/Analysis -p 'test_local_rubberband_*.py'
 ##### 목적과 범위
 직접 움직이는 자신의 캐릭터(Autonomous Proxy)에서 보정이 발생할 때 후퇴, 튐, 카메라 변화 및 조작감을 확인한다. 기존 자동 반복 실험과 분리한다. 서버 권위, CMC 예측·보정·입력 재실행은 그대로 유지한다. 이번 단계에는 Mover 이식이나 완화 알고리즘은 없다.
 
-- 새 레벨: `/Game/SCB/LocalRubberband/Lv_LocalRubberbandManual` (에디터에서 생성)
-- 템플릿: 첨부 프로젝트의 `/Game/SCB/LocalRubberband/Lv_LocalRubberband`. 기존 지형·PlayerStart 및 GameMode를 재사용하고 Enemy는 추가하지 않는다.
+- 새 레벨: `/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandManual` (에디터에서 생성)
+- 템플릿: 첨부 프로젝트의 `/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberband`. 기존 지형·PlayerStart 및 GameMode를 재사용하고 Enemy는 추가하지 않는다.
 - 기존 `BP_LocalRubberbandGameMode` → `BP_LocalRubberbandCharacter_Clean` 재사용. BP를 재부모화하지 않는다. 수동 입력을 막거나 자동으로 입력 스크립트를 시작하지 않는다.
 - 수동 기록: `Saved/Experiments/LocalRubberbandManual/` (기존 `LocalRubberband` 자동 분석과 분리).
 - 수동 실험 코드는 에디터의 네트워크 테스트 지원 빌드 및 새 레벨의 PIE 클라이언트에서만 활성화한다. 전역 `Config`, `.uproject`, 기존 맵/BP 및 `lrb.Run/Batch`는 변경하지 않는다.
@@ -408,7 +408,7 @@ Mover의 실제 도입이 아니라 CMC에서 판정과 표현을 분리하는 �
 1. PIE 종료 후 에디터를 닫고 패치를 프로젝트 루트에 덮어쓴다. `GE_AIReplication.uproject`를 덮어쓰지 않는다.
 2. 일반 Python이 설치되어 있다면 프로젝트 루트 PowerShell에서 `py Scripts/LocalRubberband/EnableMoverComparison.py` 실행. 기존 .uproject의 다른 설정을 유지하며 Mover, MoverExamples, NetworkPrediction을 활성화하고 최초 백업을 만든다. 또는 에디터 Edit → Plugins에서 Mover, Mover Examples를 켜고 재시작한다 (Network Prediction 의존성도 활성화 확인).
 3. Development Editor x64 빌드 후 에디터를 시작한다. Project Settings → Network Prediction에서 Epic의 샘플 권장 설정을 적용한다: Preferred Ticking Policy = Fixed, Simulated Proxy Network LOD = Interpolated, Enable Fixed Tick Smoothing = true. 카오스 물리 백엔드는 사용하지 않으므로 Async Physics는 따로 켜지 않는다. 설정은 프로젝트 전체의 Network Prediction에 영향을 주므로 기존 값이 중요하면 기록한다.
-4. Save All → File → Execute Python Script → `Scripts/LocalRubberband/SetupMoverComparison.py`. `/Game/SCB/LocalRubberband/Lv_LocalRubberbandCompare`가 생성된다. 이미 있으면 덮어쓰지 않고 열기만 한다. 에디터에서 생성 실패 시 기존 `Lv_LocalRubberbandManual`을 Save Current Level As로 위 이름에 복제하고 World Settings → GameMode Override = `BP_LocalRubberbandGameMode`를 확인한다.
+4. Save All → File → Execute Python Script → `Scripts/LocalRubberband/SetupMoverComparison.py`. `/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandCompare`가 생성된다. 이미 있으면 덮어쓰지 않고 열기만 한다. 에디터에서 생성 실패 시 기존 `Lv_LocalRubberbandManual`을 Save Current Level As로 위 이름에 복제하고 World Settings → GameMode Override = `BP_LocalRubberbandGameMode`를 확인한다.
 5. 기존 PIE 설정 유지: Number of Players 1, Net Mode Play As Client, Run Under One Process ON, Enable Network Emulation OFF. 새 비교 맵에서 Play.
 
 ##### 조작

@@ -17,7 +17,7 @@ import time
 import uuid
 
 COUNT = 54
-MAP = '/Game/SCB/LocalRubberband/Lv_LocalRubberbandCompare'
+MAP = '/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandCompare'
 DIRS = ('Config', 'Content', 'Source', 'Plugins', 'Binaries', 'Build', 'Shaders', 'Resources', 'Scripts', 'Tools')
 
 

@@ -2,7 +2,7 @@
 import unreal
 
 
-root = "/Game/SharpMovementExperiment"
+root = "/Game/Research/SharpMovement"
 settings = unreal.EditorAssetLibrary.load_asset(
     f"{root}/Data/DA_SharpExperimentSettings"
 )

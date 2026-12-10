@@ -4,7 +4,7 @@
 
 ## 1. 한쪽 창에서 시작하는 방법
 
-에디터에서 `/Game/JWJ/Lv_Jang`을 열고 **Play As Client · Number of Players 2 · Run Under One Process · New Editor Window (PIE)**로 시작한다. 두 게임 창을 좌우에 놓는다. 양쪽 캐릭터가 스폰되고 바닥에 정지하면 **왼쪽 게임 창의 콘솔**에 아래 한 줄을 입력하고 콘솔을 닫는다. 오른쪽 창은 조작할 필요가 없다.
+에디터에서 `/Game/Research/StateSync/Maps/Lv_Jang`을 열고 **Play As Client · Number of Players 2 · Run Under One Process · New Editor Window (PIE)**로 시작한다. 두 게임 창을 좌우에 놓는다. 양쪽 캐릭터가 스폰되고 바닥에 정지하면 **왼쪽 게임 창의 콘솔**에 아래 한 줄을 입력하고 콘솔을 닫는다. 오른쪽 창은 조작할 필요가 없다.
 
 ```text
 SprintTrial.TapCompare

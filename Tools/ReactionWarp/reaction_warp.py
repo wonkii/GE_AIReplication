@@ -11,17 +11,17 @@ sys.path.insert(0, str(PROJECT / 'Tools' / 'Analysis' / 'Common'))
 sys.path.insert(0, str(PROJECT / 'Tools' / 'AnimationAnalysis'))
 from task_readme import describe_task, task_id
 
-DEFAULT_LIBRARY = '/Game/Combat/Analysis/DA_HitReaction_Front_PELT'
-DEFAULT_POLICY = '/Game/Combat/Analysis/DA_ReactionWarp_Front_Draft'
+DEFAULT_LIBRARY = '/Game/Gameplay/Combat/Analysis/DA_HitReaction_Front_PELT'
+DEFAULT_POLICY = '/Game/Gameplay/Combat/Analysis/DA_ReactionWarp_Front_Draft'
 LAST_TASK = None
 HELP = '''ReactionWarp (Editor Output Log, Cmd):
-  ReactionWarp.Migrate <Library> NewPolicy=/Game/Combat/Analysis/DA_ReactionWarp_Front_Draft [CandidateId=...]
+  ReactionWarp.Migrate <Library> NewPolicy=/Game/Gameplay/Combat/Analysis/DA_ReactionWarp_Front_Draft [CandidateId=...]
   ReactionWarp.Validate <Library> [Policy=/Game/...] [AnalysisTask=<original task>]
   ReactionWarp.SelfTest
   ReactionWarp.Plan Candidate=Front BudgetCm=80 Policy=Balanced [Mode=MultiPhase] [Library=/Game/...]
   ReactionWarp.Preview latest
 Authority PIE console (configure every relevant Blueprint with Library/Policy for packaged builds):
-  ReactionWarp.Mode MultiPhase AllowDraft=1 Library=/Game/Combat/Analysis/DA_HitReaction_Front_PELT Policy=/Game/Combat/Analysis/DA_ReactionWarp_Front_Draft
+  ReactionWarp.Mode MultiPhase AllowDraft=1 Library=/Game/Gameplay/Combat/Analysis/DA_HitReaction_Front_PELT Policy=/Game/Gameplay/Combat/Analysis/DA_ReactionWarp_Front_Draft
   hitwall.Hit
   ReactionWarp.Compare gaps=250,80,40,10 modes=Off,Uniform,MiddleOnly,MultiPhase reps=3 AllowDraft=1
   hitwall.Stop
@@ -276,7 +276,7 @@ def dispatch(arguments):
         alias = opts.get('candidate', 'Front')
         if alias == 'Front':
             matches = [c for c in library.get_editor_property('candidates')
-                       if c.get_editor_property('animation').get_path_name().split('.')[0] == '/Game/Combat/Animations/AM_HitReaction_Front']
+                       if c.get_editor_property('animation').get_path_name().split('.')[0] == '/Game/Gameplay/Combat/Animations/AM_HitReaction_Front']
             if len(matches) != 1 or matches[0].get_editor_property('candidate_id') != policy.get_editor_property('candidate_id'):
                 raise ValueError('Front alias is missing/ambiguous; specify Candidate=<actual CandidateId>')
         elif str(policy.get_editor_property('candidate_id')) != alias:

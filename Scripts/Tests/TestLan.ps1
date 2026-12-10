@@ -2,7 +2,7 @@ param(
     [string]$Executable = 'C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe',
     [switch]$Packaged,
     [switch]$Rendered,
-    [string]$ExpectedMap = '/Game/JWJ/Lv_Jang'
+    [string]$ExpectedMap = '/Game/Research/StateSync/Maps/Lv_Jang'
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..')))

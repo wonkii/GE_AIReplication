@@ -66,9 +66,9 @@ namespace
 	TAutoConsoleVariable<float> CVarRbViewPitch(TEXT("rb.View.Pitch"), -45.f, TEXT("rb.ViewCam 3: camera pitch (deg, negative = looking down)."));
 	TAutoConsoleVariable<float> CVarRbViewDist(TEXT("rb.View.Dist"), 750.f, TEXT("rb.ViewCam 3: camera distance (cm)."));
 	TAutoConsoleVariable<float> CVarRbViewFollow(TEXT("rb.View.Follow"), 0.25f, TEXT("rb.ViewCam 3: follow low-pass time (s). Larger = calmer camera, the character drifts more in the frame."));
-	TAutoConsoleVariable<float> CVarRbViewOpacity(TEXT("rb.View.GhostOpacity"), 0.35f, TEXT("Video overlay: opacity of the see-through ghost body (needs /Game/YHJ/Rubberband/M_RbGhost)."));
+	TAutoConsoleVariable<float> CVarRbViewOpacity(TEXT("rb.View.GhostOpacity"), 0.35f, TEXT("Video overlay: opacity of the see-through ghost body (needs /Game/Research/ObserverSmoothing/Materials/M_RbGhost)."));
 	/** Translucent unlit material with Color / Opacity parameters, made by Scripts/Editor/AssetSetup/CreateRubberbandGhostMaterial.py. */
-	const TCHAR* RbGhostMaterialPath = TEXT("/Game/YHJ/Rubberband/M_RbGhost.M_RbGhost");
+	const TCHAR* RbGhostMaterialPath = TEXT("/Game/Research/ObserverSmoothing/Materials/M_RbGhost.M_RbGhost");
 	TAutoConsoleVariable<int32> CVarRbViewLabel(TEXT("rb.ViewLabel"), 0, TEXT("Viewer: on-screen smoothing variant, condition and jitter."));
 	TAutoConsoleVariable<int32> CVarRbAutoQuit(TEXT("rb.AutoQuit"), 0, TEXT("1 = exit when the auto script is done (moving client) or when a peer leaves (server, viewer)."));
 	bool GRbWasNetworked = false; // this process has been in a networked world (a standalone world after it = disconnected)

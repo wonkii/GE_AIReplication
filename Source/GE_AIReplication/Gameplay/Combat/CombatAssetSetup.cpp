@@ -68,10 +68,10 @@ bool PrepareAnimBP(const TCHAR* SourcePath, const FString& Path)
 bool UCombatAssetSetup::PrepareAnimationAssets()
 {
 #if WITH_EDITOR
-    const FString Root = TEXT("/Game/Combat/Animations/");
-    if (!PrepareAnimBP(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed"), Root + TEXT("ABP_PlayerCombat")) ||
-        !PrepareAnimBP(TEXT("/Game/Variant_Combat/Anims/ABP_Manny_Combat"), Root + TEXT("ABP_SharpCombat"))) return false;
-    auto* Skeleton = LoadObject<USkeleton>(nullptr, TEXT("/Game/Characters/Mannequins/Meshes/SK_Mannequin"));
+    const FString Root = TEXT("/Game/Gameplay/Combat/Animations/");
+    if (!PrepareAnimBP(TEXT("/Game/Shared/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed"), Root + TEXT("ABP_PlayerCombat")) ||
+        !PrepareAnimBP(TEXT("/Game/Templates/Combat/Anims/ABP_Manny_Combat"), Root + TEXT("ABP_SharpCombat"))) return false;
+    auto* Skeleton = LoadObject<USkeleton>(nullptr, TEXT("/Game/Shared/Characters/Mannequins/Meshes/SK_Mannequin"));
     if (!Skeleton) return false;
     for (const auto& Pair : TArray<TPair<FName, FName>>{{TEXT("AttackSocket_R"), TEXT("hand_r")}, {TEXT("AttackSocket_L"), TEXT("hand_l")}, {TEXT("AttackSocket_FootR"), TEXT("foot_r")}})
     {
@@ -84,7 +84,7 @@ bool UCombatAssetSetup::PrepareAnimationAssets()
     {
         const FString Name = FString::Printf(TEXT("AM_PlayerAttack_%02d"), Index), Path = Root + Name;
         if (LoadObject<UAnimMontage>(nullptr, *Path)) continue;
-        auto* Source = LoadObject<UAnimSequence>(nullptr, *FString::Printf(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_%02d"), Index));
+        auto* Source = LoadObject<UAnimSequence>(nullptr, *FString::Printf(TEXT("/Game/Shared/Characters/Mannequins/Anims/Unarmed/Attack/MM_Attack_%02d"), Index));
         if (!Source) return false;
         auto* Montage = NewObject<UAnimMontage>(CreatePackage(*Path), *Name, RF_Public | RF_Standalone);
         Montage->SetSkeleton(Source->GetSkeleton());
@@ -107,7 +107,7 @@ bool UCombatAssetSetup::PrepareAnimationAssets()
     const FString HitPath = Root + TEXT("AM_HitReaction_Front");
     if (!LoadObject<UAnimMontage>(nullptr, *HitPath))
     {
-        auto* Source = LoadObject<UAnimMontage>(nullptr, TEXT("/Game/Sword_Anims/Animations/HandsomeSwordV2/Manny_UE5/RootMotion/Hit/AM_HitReaction_Front"));
+        auto* Source = LoadObject<UAnimMontage>(nullptr, TEXT("/Game/Gameplay/Combat/ExternalAnimations/Sword_Anims/Animations/HandsomeSwordV2/Manny_UE5/RootMotion/Hit/AM_HitReaction_Front"));
         auto* Hit = Cast<UAnimMontage>(CopyCombatAsset(Source, HitPath));
         if (!Hit) return false;
         for (auto& Track : Hit->SlotAnimTracks)
@@ -139,7 +139,7 @@ bool UCombatAssetSetup::EnsureAttackNotifyWindows()
 #if WITH_EDITOR
     for (int32 Index = 1; Index <= 3; ++Index)
     {
-        const FString Path = FString::Printf(TEXT("/Game/Combat/Animations/AM_PlayerAttack_%02d"), Index);
+        const FString Path = FString::Printf(TEXT("/Game/Gameplay/Combat/Animations/AM_PlayerAttack_%02d"), Index);
         auto* Montage = LoadObject<UAnimMontage>(nullptr, *Path);
         if (!Montage) return false;
         bool bChanged = false, bHasHitWindow = false, bHasComboWindow = false;
@@ -199,7 +199,7 @@ FString UCombatAssetSetup::DescribeAttackRootMotion()
     TArray<TSharedPtr<FJsonValue>> Rows;
     for (int32 Index = 1; Index <= 3; ++Index)
     {
-        auto* Montage = LoadObject<UAnimMontage>(nullptr, *FString::Printf(TEXT("/Game/Combat/Animations/AM_PlayerAttack_%02d"), Index));
+        auto* Montage = LoadObject<UAnimMontage>(nullptr, *FString::Printf(TEXT("/Game/Gameplay/Combat/Animations/AM_PlayerAttack_%02d"), Index));
         if (!Montage) continue;
         auto Row = MakeShared<FJsonObject>();
         Row->SetStringField(TEXT("Montage"), Montage->GetPathName());

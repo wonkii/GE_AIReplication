@@ -416,9 +416,9 @@ namespace
 			Heading = FRotator(0, MatrixVariant ? Camera.Rotation.Yaw : Local->GetControlRotation().Yaw, 0);
 			if (Options.bTapCompare)
 			{
-				if (UWorld::RemovePIEPrefix(Servers[0]->GetOutermost()->GetName()) != TEXT("/Game/JWJ/Lv_Jang"))
+				if (UWorld::RemovePIEPrefix(Servers[0]->GetOutermost()->GetName()) != TEXT("/Game/Research/StateSync/Maps/Lv_Jang"))
 				{
-					Announce(TEXT("Open /Game/JWJ/Lv_Jang for TapCompare."));
+					Announce(TEXT("Open /Game/Research/StateSync/Maps/Lv_Jang for TapCompare."));
 					return;
 				}
 				StartFoot = SprintTapCompare::StartFoot();
@@ -504,9 +504,9 @@ namespace
 		bool ResolveVideoStart(const APlayerController& Controller, const ACharacter& Pawn)
 		{
 			UWorld* World = Controller.GetWorld();
-			if (UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) != TEXT("/Game/JWJ/Lv_Jang"))
+			if (UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) != TEXT("/Game/Research/StateSync/Maps/Lv_Jang"))
 			{
-				Announce(TEXT("Open /Game/JWJ/Lv_Jang before running SprintTrial.Video."));
+				Announce(TEXT("Open /Game/Research/StateSync/Maps/Lv_Jang before running SprintTrial.Video."));
 				return false;
 			}
 			const auto* Start = Cast<APlayerStart>(Controller.StartSpot.Get());

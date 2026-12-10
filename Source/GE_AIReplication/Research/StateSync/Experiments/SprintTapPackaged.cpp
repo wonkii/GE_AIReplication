@@ -131,7 +131,7 @@ namespace SprintTapPackaged
 			{
 				auto* W = Context.World();
 				if (W && W->WorldType == EWorldType::Game && W->GetNetMode() == (bServer ? NM_ListenServer : NM_Client)
-					&& W->GetPackage()->GetName() == TEXT("/Game/JWJ/Lv_Jang")) { return W; }
+					&& W->GetPackage()->GetName() == TEXT("/Game/Research/StateSync/Maps/Lv_Jang")) { return W; }
 			}
 			return nullptr;
 		}

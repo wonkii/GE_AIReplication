@@ -111,7 +111,7 @@ void ALocalRubberbandMoverPawn::PostInitializeComponents()
     Super::PostInitializeComponents();
     if (!GetWorld() || !GetWorld()->IsGameWorld()) return;
     // Same class used by BP_LocalRubberbandGameMode in the comparison map.
-    auto* RefClass=LoadClass<ALocalRubberbandCharacter>(nullptr,TEXT("/Game/SCB/LocalRubberband/BP_LocalRubberbandCharacter_Clean.BP_LocalRubberbandCharacter_Clean_C"));
+    auto* RefClass=LoadClass<ALocalRubberbandCharacter>(nullptr,TEXT("/Game/Research/OwnerRecovery/Blueprints/BP_LocalRubberbandCharacter_Clean.BP_LocalRubberbandCharacter_Clean_C"));
     const auto* Ref=RefClass ? RefClass->GetDefaultObject<ALocalRubberbandCharacter>() : nullptr;
     if (!Ref) { UE_LOG(LogTemp,Error,TEXT("[LRB Parity] CMC reference unavailable")); return; }
     const auto* C=Ref->GetCharacterMovement();
@@ -148,7 +148,7 @@ void ALocalRubberbandMoverPawn::PostInitializeComponents()
     FollowCamera->SetRelativeTransform(RF->GetRelativeTransform()); FollowCamera->SetFieldOfView(RF->FieldOfView); FollowCamera->bUsePawnControlRotation=RF->bUsePawnControlRotation;
     MoveAction=ReadAction(Ref,TEXT("MoveAction")); LookAction=ReadAction(Ref,TEXT("LookAction")); MouseLookAction=ReadAction(Ref,TEXT("MouseLookAction")); JumpAction=ReadAction(Ref,TEXT("JumpAction"));
     // ABP_PlayerCombat casts to ACharacter/CMC. Use the same locomotion blendspace instead of that incompatible graph.
-    auto* Blend=LoadObject<UBlendSpace>(nullptr,TEXT("/Game/Characters/Mannequins/Anims/Unarmed/BS_Idle_Walk_Run.BS_Idle_Walk_Run"));
+    auto* Blend=LoadObject<UBlendSpace>(nullptr,TEXT("/Game/Shared/Characters/Mannequins/Anims/Unarmed/BS_Idle_Walk_Run.BS_Idle_Walk_Run"));
     if (Blend) { bSpeedAxisX=Blend->GetBlendParameter(0).DisplayName.Equals(TEXT("Speed"),ESearchCase::IgnoreCase); Mesh->PlayAnimation(Blend,true); }
     const bool bRoot=CallComponentSetter(Mover,TEXT("SetUpdatedComponent"),Capsule);
     const bool bVisual=CallComponentSetter(Mover,TEXT("SetPrimaryVisualComponent"),NativeVisualAnchor);

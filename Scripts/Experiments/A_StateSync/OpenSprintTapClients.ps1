@@ -22,7 +22,7 @@ $children = [Collections.Generic.List[Diagnostics.Process]]::new()
 $outcome = 'Stopped'
 try {
     foreach ($role in 'server','owner','observer') {
-        $address = if ($role -eq 'server') { '/Game/JWJ/Lv_Jang?listen' } else { "127.0.0.1:${Port}?SprintParticipant=$role" }
+        $address = if ($role -eq 'server') { '/Game/Research/StateSync/Maps/Lv_Jang?listen' } else { "127.0.0.1:${Port}?SprintParticipant=$role" }
         $arguments = @($address, '-SprintPackaged', "-SprintTapRole=$role", ('"-SprintTapSession=' + $session + '"'),
             "-port=$Port", '-MULTIHOME=127.0.0.1', '-NoSplash', '-NoSound', '-NoVSync', '-ExecCmds="t.MaxFPS 60"',
             ('"-abslog=' + (Join-Path $session "$role.log") + '"'))

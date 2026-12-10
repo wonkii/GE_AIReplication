@@ -12,7 +12,7 @@ $exe = Join-Path $EngineRoot 'Engine/Binaries/Win64/UnrealEditor-Cmd.exe'
 $renderFlag = if ($Rendered) { '-RenderOffscreen' } else { '-nullrhi' }
 $projectArgument = '"' + (Join-Path $root 'GE_AIReplication.uproject') + '"'
 $arguments = @($projectArgument,
-    '/Game/YHJ/Lv_HitWallTest', '-game', '-unattended', $renderFlag, '-DisablePython',
+    '/Game/Research/RootMotion/Maps/Lv_HitWallTest', '-game', '-unattended', $renderFlag, '-DisablePython',
     '-nosound', '-nosplash', '-CustomConfig=AnimationAnalysis',
     '-ExecCmds="t.IdleWhenNotForeground 0,ReactionWarp.TourSmoke"',
     ('-abslog="' + (Join-Path $task 'tour.log') + '"'))

@@ -139,7 +139,7 @@ namespace
     void StartTxDemo(bool bABC=false)
     {
         if (!GEditor || bDemoArmed || GEditor->PlayWorld || GEditor->GetPlaySessionRequest().IsSet()) return;
-        const FString Map=TEXT("/Game/SCB/LocalRubberband/Lv_LocalRubberbandCompare");
+        const FString Map=TEXT("/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandCompare");
         UWorld* Current=GEditor->GetEditorWorldContext().World();
         if (!Current || Current->GetOutermost()->GetName()!=Map)
         {

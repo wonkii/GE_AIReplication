@@ -58,7 +58,7 @@ AnimAnalysis.SelfTest
 ### A1: 관절 추출
 
 ```text
-AnimAnalysis.Extract /Game/Combat/Animations/AM_HitReaction_Front Mesh=/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple Hz=60 Rate=1
+AnimAnalysis.Extract /Game/Gameplay/Combat/Animations/AM_HitReaction_Front Mesh=/Game/Shared/Characters/Mannequins/Meshes/SKM_Manny_Simple Hz=60 Rate=1
 AnimAnalysis.Validate latest
 ```
 
@@ -98,7 +98,7 @@ AnimAnalysis.Build latest
 기본 명령은 `library.json`을 만들고 메모리의 `UHitWallReactionLibrary`로 변환해 확인한다. Content Browser에 보관할 때만 새 에셋 경로를 지정한다.
 
 ```text
-AnimAnalysis.Build latest Asset=/Game/Combat/Analysis/DA_HitReaction_Front_PELT
+AnimAnalysis.Build latest Asset=/Game/Gameplay/Combat/Analysis/DA_HitReaction_Front_PELT
 ```
 
 같은 이름의 기존 에셋은 덮어쓰지 않는다. 원본 Sequence/Montage, Notify, Section도 자동 편집하지 않는다.
@@ -127,7 +127,7 @@ AnimAnalysis.Preview latest
 ### A5: 한 번에 실행 / 반복 검증
 
 ```text
-AnimAnalysis.Run /Game/Combat/Animations/AM_HitReaction_Front
+AnimAnalysis.Run /Game/Gameplay/Combat/Animations/AM_HitReaction_Front
 AnimAnalysis.Preview latest
 ```
 

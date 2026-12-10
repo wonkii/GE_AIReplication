@@ -55,7 +55,7 @@ R6은 TimeScale ×1.25, Accel ×2. 기본값을 바꾸면 R5/R6 모두 영향 �
 
 이 패치는 이미 빌드에 성공한 RAVS v1 프로젝트에 적용하는 증분 패치입니다. 기존 파일을 백업하고 ZIP의 Source 폴더를 프로젝트 루트에 덮어씁니다. UE Editor를 종료한 상태에서 Development_Editor x64 전체 빌드 후 Editor를 실행합니다. 현재 PIE가 없는 상태에서 Output Log의 명령 입력줄에 `Ravs.RunSuite` 를 입력합니다. 다른 맵에 저장되지 않은 변경이 있으면 UE의 저장 확인에 응답해야 합니다. 일반 PIE에는 자동 시작하지 않으며 기존 G/L 수동 모드는 유지됩니다.
 
-명령은 `/Game/SCB/LocalRubberband/Lv_LocalRubberbandCompare`를 열고 임시 PIE 설정(클라이언트 1, 전용 서버, 단일 프로세스, 외부 PIE 네트워크 에뮬레이션 OFF)을 생성합니다. NP 설정은 Fixed 60Hz, smoothing ON, input send count 6, fault limit 6으로 메모리에서 지정하고, 실제 client/server world 설정을 검증합니다. `t.MaxFPS=120`은 상한이지 실제 FPS 보장이 아닙니다. 기존 로그의 `np.DisableSmoothing`은 미등록(-1)이므로 선택 항목으로 취급합니다. 등록된 경우에만 0으로 지정합니다. RAVS CVar는 threshold 12, max offset 180, max gap 220, time scale 1, deadline .65, accel 12000. R6 기존 배율은 그대로 유지합니다. 영구 config를 수정하지 않고, 정상 PIE 종료 시 기존 NP/CVar 값을 복구하도록 설계했습니다.
+명령은 `/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandCompare`를 열고 임시 PIE 설정(클라이언트 1, 전용 서버, 단일 프로세스, 외부 PIE 네트워크 에뮬레이션 OFF)을 생성합니다. NP 설정은 Fixed 60Hz, smoothing ON, input send count 6, fault limit 6으로 메모리에서 지정하고, 실제 client/server world 설정을 검증합니다. `t.MaxFPS=120`은 상한이지 실제 FPS 보장이 아닙니다. 기존 로그의 `np.DisableSmoothing`은 미등록(-1)이므로 선택 항목으로 취급합니다. 등록된 경우에만 0으로 지정합니다. RAVS CVar는 threshold 12, max offset 180, max gap 220, time scale 1, deadline .65, accel 12000. R6 기존 배율은 그대로 유지합니다. 영구 config를 수정하지 않고, 정상 PIE 종료 시 기존 NP/CVar 값을 복구하도록 설계했습니다.
 
 ### 자동 순서
 

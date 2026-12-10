@@ -6,7 +6,7 @@ param(
     [string]$QualityPolicy,
     [string]$Editor = 'C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe',
     [string]$Project = (Join-Path $PSScriptRoot '../../../GE_AIReplication.uproject'),
-    [string]$Map = '/Game/JWJ/Lv_Jang',
+    [string]$Map = '/Game/Research/StateSync/Maps/Lv_Jang',
     [double]$X = -30, [double]$Y = 2420, [double]$Z = 2, [double]$Heading = 85.975,
     [ValidateRange(1024,65535)][int]$Port = 18777,
     [string]$PackagedGame,

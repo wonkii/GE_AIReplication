@@ -8,7 +8,7 @@ $projectFile = Join-Path $projectRoot 'GE_AIReplication.uproject'
 $uat = Join-Path $EngineRoot 'Engine/Build/BatchFiles/RunUAT.bat'
 if (-not (Test-Path -LiteralPath $uat)) { throw "Unreal Automation Tool not found: $uat" }
 $OutputDirectory = & (Join-Path $PSScriptRoot '../Common/NewSavedTask.ps1') -TaskName 'LAN-Package' `
-    -Description 'Lv_Jang Windows Development LAN 패키징' -Command 'Scripts/Build/PackageLan.ps1 (UE BuildCookRun, /Game/JWJ/Lv_Jang)' `
+    -Description 'Lv_Jang Windows Development LAN 패키징' -Command 'Scripts/Build/PackageLan.ps1 (UE BuildCookRun, /Game/Research/StateSync/Maps/Lv_Jang)' `
     -OutputDirectory $OutputDirectory -Artifacts @('Windows/: 배포할 전체 패키지 폴더. PlayLAN.cmd로 시작', 'package.log: 빌드/쿠킹/패키징 결과. ExitCode=0 확인', 'UAT-*/: 이번 실행의 AutomationTool 상세 로그')
 $previousUatLogFolder = $env:uebp_LogFolder
 $previousUatFinalLogFolder = $env:uebp_FinalLogFolder
@@ -18,7 +18,7 @@ $env:uebp_FinalLogFolder = $env:uebp_LogFolder
 try {
 & $uat BuildCookRun "-project=$projectFile" -noP4 -platform=Win64 -clientconfig=Development `
     -build -cook -stage -pak -package -archive "-archivedirectory=$OutputDirectory" `
-    '-map=/Game/JWJ/Lv_Jang+/Game/ThirdPerson/Lvl_ThirdPerson+/Game/SharpMovementExperiment/Maps/SharpMovementExperiment+/Game/SCB/LocalRubberband/Lv_LocalRubberband+/Game/SCB/LocalRubberband/Lv_LocalRubberbandCompare+/Game/SCB/LocalRubberband/Lv_LocalRubberbandManual+/Game/YHJ/Rubberband/Lv_Rubberband+/Game/YHJ/Lv_HitWallTest' `
+    '-map=/Game/Research/StateSync/Maps/Lv_Jang+/Game/Gameplay/Framework/Maps/Lvl_ThirdPerson+/Game/Research/SharpMovement/Maps/SharpMovementExperiment+/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberband+/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandCompare+/Game/Research/OwnerRecovery/Maps/Lv_LocalRubberbandManual+/Game/Research/ObserverSmoothing/Maps/Lv_Rubberband+/Game/Research/RootMotion/Maps/Lv_HitWallTest' `
     '-ubtargs=-NoUBA -NoXGE -MaxParallelActions=2' -unattended -utf8output 2>&1 | Tee-Object -FilePath (Join-Path $OutputDirectory 'package.log')
 $packageExitCode = $LASTEXITCODE
 }
@@ -37,7 +37,7 @@ start "" /D "%~dp0" "%~dp0GE_AIReplication.exe" -windowed -ResX=1280 -ResY=720 -
 # Lv_Jang LAN 멀티플레이
 
 이 Windows 폴더 전체를 각 PC에 복사하고 PlayLAN.cmd를 실행하세요.
-기본 레벨: /Game/JWJ/Lv_Jang. 실행 파일 하나로 Host와 Client를 모두 지원합니다.
+기본 레벨: /Game/Research/StateSync/Maps/Lv_Jang. 실행 파일 하나로 Host와 Client를 모두 지원합니다.
 
 1. Host: 'Host: 서버 열기'를 누르고 표시된 IPv4:포트를 공유하세요.
 2. Host: '서버 접속'을 눌러 플레이를 시작하세요.
@@ -54,5 +54,5 @@ PlayLAN.cmd는 1280x720 창 모드, 최대 60FPS로 시작합니다.
 Exponential 스무딩: Client 위치 0.06초, Host에서 보는 원격 플레이어 위치 0.05초.
 이 설정은 AI 실험 정책과 별개이며 모든 환경의 끊김 제거를 보장하지는 않습니다.
 '@ | Set-Content -LiteralPath (Join-Path $windowsDirectory 'LAN-사용법.md') -Encoding UTF8
-Add-Content -LiteralPath (Join-Path $OutputDirectory 'README.md') -Value "`n배포: Windows 폴더 전체 복사 후 PlayLAN.cmd 실행. Windows/LAN-사용법.md 참고. 기본 맵=/Game/JWJ/Lv_Jang." -Encoding UTF8
+Add-Content -LiteralPath (Join-Path $OutputDirectory 'README.md') -Value "`n배포: Windows 폴더 전체 복사 후 PlayLAN.cmd 실행. Windows/LAN-사용법.md 참고. 기본 맵=/Game/Research/StateSync/Maps/Lv_Jang." -Encoding UTF8
 Write-Output "LAN package: $OutputDirectory (copy the entire Windows folder to each PC)"

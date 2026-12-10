@@ -2,7 +2,7 @@
 import unreal
 
 
-ROOT = "/Game/SharpMovementExperiment"
+ROOT = "/Game/Research/SharpMovement"
 ASSET_TOOLS = unreal.AssetToolsHelpers.get_asset_tools()
 EDITOR_ASSETS = unreal.EditorAssetLibrary
 

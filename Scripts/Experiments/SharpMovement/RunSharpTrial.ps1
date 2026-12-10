@@ -47,7 +47,7 @@ param(
 
     [string]$Editor = 'C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe',
     [string]$Project = (Join-Path $PSScriptRoot '../../../GE_AIReplication.uproject'),
-    [string]$Map = '/Game/SharpMovementExperiment/Maps/SharpMovementExperiment',
+    [string]$Map = '/Game/Research/SharpMovement/Maps/SharpMovementExperiment',
     [int]$Port = 7777,
 
     [int]$ServerReadyTimeoutSec = 90,

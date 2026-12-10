@@ -15,7 +15,7 @@
 
 ### 1. 같은 Montage로 경사 기준선 확보
 
-- `/Game/YHJ/Lv_HitWallTest`에서 기존 `ReactionWarp.Stations IncludeDisabled=1`과 `ReactionWarp.Tour`로 `Slope30`·`Slope55`의 `Off → MultiPhase`를 비교한다. 별도 재현 위치를 등록해 **경사 중간에서 시작**, **평지에서 경사 진입**, **경사에서 정상부로 진입**을 각각 찍는다. 마커 이름의 각도는 지형 측정값으로 쓰지 않는다. [기존 순회 실행 절차](12_다중벽_순회_실행.md)
+- `/Game/Research/RootMotion/Maps/Lv_HitWallTest`에서 기존 `ReactionWarp.Stations IncludeDisabled=1`과 `ReactionWarp.Tour`로 `Slope30`·`Slope55`의 `Off → MultiPhase`를 비교한다. 별도 재현 위치를 등록해 **경사 중간에서 시작**, **평지에서 경사 진입**, **경사에서 정상부로 진입**을 각각 찍는다. 마커 이름의 각도는 지형 측정값으로 쓰지 않는다. [기존 순회 실행 절차](12_다중벽_순회_실행.md)
 - Montage와 재생 속도, 피격 위치·방향, 카메라를 고정한다. 각 케이스에서 실제 바닥 법선, 충돌 컴포넌트의 slope override, CMC의 `IsWalkable` 결과와 MovementMode를 함께 기록한다. `Off`에서도 등판에 실패하면 경사 메시의 실제 콜리전, 경사 입구의 턱, 바닥 판정, 피격 시 MovementMode를 먼저 확인한다. `Off`는 오르고 `MultiPhase`만 조기 감속하면 계획 단계의 접촉 분류와 경로 검증으로 진행한다. [Epic Walkable Slope](https://dev.epicgames.com/documentation/en-us/unreal-engine/walkable-slope-in-unreal-engine)
 
 ### 2. 경사를 따라 이동 가능 거리 계산

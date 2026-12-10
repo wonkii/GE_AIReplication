@@ -4,10 +4,10 @@
 
 | 실험 | 맵 / 실행 환경 | 명령 |
 |---|---|---|
-| A | `/Game/JWJ/Lv_Jang`, Play As Client 2, owner 콘솔 | `SprintTrial.TapCompare 1` |
+| A | `/Game/Research/StateSync/Maps/Lv_Jang`, Play As Client 2, owner 콘솔 | `SprintTrial.TapCompare 1` |
 | A+C | 같은 맵, 단일 프로세스 PIE | `rb.SprintTrials 2` 이후 `SprintTrial.TapCompare 1` |
 | B | PIE 종료, 에디터 Output Log | `Ravs.PlayDemo` |
-| C | `/Game/YHJ/Rubberband/Lv_Rubberband`, Client 2 단일 프로세스, 이동 클라이언트 | `rb.Batch 1 J100-300 2,3t:g7.6 0.06` |
+| C | `/Game/Research/ObserverSmoothing/Maps/Lv_Rubberband`, Client 2 단일 프로세스, 이동 클라이언트 | `rb.Batch 1 J100-300 2,3t:g7.6 0.06` |
 | ABC | PIE 종료, 에디터 Output Log | `ABC.PlayDemo` |
 
 `rb.SprintTrials 0`은 기존 A, 1은 고정 시간, 2는 Ada-T. B와 ABC의 M은 RAVS+AMR 묶음 전환이다. ABC의 A는 상시 ON이고 C는 관찰자 K로 전환. A/B/C 독립 8조합 자동 실험은 미구현.

@@ -12,7 +12,7 @@ PELT로 나눈 초기반동·주된 후퇴·후퇴 감속/회복 구간을 모�
 
 ## 2. 확인한 현황과 근거
 
-기준 자료: `Saved/Tasks/20261108-100727397625-joint-analysis-ede958f1/analysis.json` 및 `export.json`. 대상은 `/Game/Combat/Animations/AM_HitReaction_Front`, 0.75초, 60Hz, Rate=1이다. 다음 구현 시작 시 해시와 최신 결과를 다시 검증한다.
+기준 자료: `Saved/Tasks/20261108-100727397625-joint-analysis-ede958f1/analysis.json` 및 `export.json`. 대상은 `/Game/Gameplay/Combat/Animations/AM_HitReaction_Front`, 0.75초, 60Hz, Rate=1이다. 다음 구현 시작 시 해시와 최신 결과를 다시 검증한다.
 
 | 구간 ID | 에셋 시간 | 샘플 경계 | 평균 Root 속도 | 사람이 검토할 의미 |
 |---|---|---|---|---|
@@ -122,7 +122,7 @@ s.t. 각 시간 영역의 MinScale <= s(t) <= MaxScale
 
 | 단계 | 작업 | 신규 명령 예 | 통과 조건 |
 |---|---|---|---|
-| W0 | 원본/정책 검사·마이그레이션·측방량 계측 | `ReactionWarp.Validate /Game/Combat/Analysis/DA_HitReaction_Front_PELT` | 최신 hash, 정책 미승인 사유, 측방 최대값/시점, 구간 용량 출력 |
+| W0 | 원본/정책 검사·마이그레이션·측방량 계측 | `ReactionWarp.Validate /Game/Gameplay/Combat/Analysis/DA_HitReaction_Front_PELT` | 최신 hash, 정책 미승인 사유, 측방 최대값/시점, 구간 용량 출력 |
 | W1 | 순수 solver·적분·임의 구간 처리 | `ReactionWarp.SelfTest` | 아래 수치 테스트 PASS |
 | W2 | 환경 독립 계획 비교와 HTML | `ReactionWarp.Plan Candidate=Front BudgetCm=80 Policy=Balanced` | 배율 키·구간 거리·가능 여부·경계 그래프 생성 |
 | W3 | 단일 플레이 실행 연결 | `ReactionWarp.Mode MultiPhase` 다음 `hitwall.Hit` | 실제 궤적/구간 배율/계획 해시 기록 |
