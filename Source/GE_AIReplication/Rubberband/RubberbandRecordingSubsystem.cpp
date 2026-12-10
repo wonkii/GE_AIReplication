@@ -1,5 +1,8 @@
 #include "RubberbandRecordingSubsystem.h"
 #include "RubberbandMovementComponent.h"
+#include "RubberbandResearchScope.h"
+#include "RubberbandCharacter.h"
+#include "Measurement/SprintTrialCharacter.h"
 #include "RubberbandInputScriptComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformMisc.h"
@@ -33,6 +36,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogRubberbandRecorder, Log, All);
 
 namespace
 {
+	TAutoConsoleVariable<int32> CVarRbSprintTrials(TEXT("rb.SprintTrials"), 0, TEXT("Lv_Jang sprint trial observers only: 0 original, 1 Exp 0.06, 2 Ada-T g7.6."));
 	TAutoConsoleVariable<int32> CVarRbRecord(TEXT("rb.Record"), 0, TEXT("1 = record rubber-banding samples in every game world of this process."));
 	TAutoConsoleVariable<FString> CVarRbRunId(TEXT("rb.RunId"), TEXT("Run"), TEXT("Recording run id (folder name). Use a new id for every run."));
 	TAutoConsoleVariable<FString> CVarRbCondition(TEXT("rb.Condition"), TEXT("Unlabeled"), TEXT("Network condition label, e.g. N0, L200, J100-300, L200-P3."));
@@ -175,6 +179,8 @@ void URubberbandRecordingSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 	if (!GetWorld()) { return; }
+	if (RubberbandResearchScope::IsA(GetWorld())) { ApplySprintTrialSmoothing(); return; }
+	if (!RubberbandResearchScope::IsC(GetWorld())) { RestoreAllSmoothing(); return; }
 	ApplySmoothingOverrides();
 	TickAutomation();
 	TickPresentation(DeltaTime);
@@ -201,7 +207,7 @@ ACharacter* URubberbandRecordingSubsystem::FindWatchedProxy()
 	for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
 	{
 		// The remote player that moves (the scripted Client B); the idle one never qualifies.
-		if (It->GetLocalRole() == ROLE_SimulatedProxy && It->GetVelocity().Size2D() > 50.f) { WatchedProxy = *It; return *It; }
+		if (It->IsA<ARubberbandCharacter>() && It->GetLocalRole() == ROLE_SimulatedProxy && It->GetVelocity().Size2D() > 50.f) { WatchedProxy = *It; return *It; }
 	}
 	return nullptr;
 }
@@ -214,7 +220,7 @@ void URubberbandRecordingSubsystem::TickPresentation(float DeltaTime)
 	for (TActorIterator<ACharacter> It(World); It; ++It)
 	{
 		UCharacterMovementComponent* Movement = It->GetCharacterMovement();
-		if (!Movement) { continue; }
+		if (!Movement || !It->IsA<ARubberbandCharacter>()) { continue; }
 		if (MoveSpeed > 0.f)
 		{
 			if (!OriginalSpeeds.Contains(Movement)) { OriginalSpeeds.Add(Movement, Movement->MaxWalkSpeed); }
@@ -257,6 +263,12 @@ void URubberbandRecordingSubsystem::TickPresentation(float DeltaTime)
 			TEXT("[%s] %s | %s | jitter %.0f ms | smoothing %.2f s%s"), *ClientId(), *RbVariant(*Rubber),
 			*CVarRbCondition.GetValueOnGameThread(), Rubber->GetJitter() * 1000.f, RbEffectiveSmoothTime(*Rubber),
 			CVarRbGhostDraw.GetValueOnGameThread() == 1 ? TEXT("   (green = hitbox, red = default Exp 0.06 s)") : TEXT("")));
+	}
+	if (CVarRbViewCam.GetValueOnGameThread() == 0 && ViewCamera.IsValid())
+	{
+		if (APlayerController* PC = World->GetFirstPlayerController(); PC && PC->GetViewTarget() == ViewCamera.Get() && PC->GetPawn())
+		{ PC->SetViewTarget(PC->GetPawn()); }
+		ViewCamera->Destroy(); ViewCamera.Reset();
 	}
 	if (CVarRbViewCam.GetValueOnGameThread() != 0)
 	{
@@ -538,17 +550,85 @@ void URubberbandRecordingSubsystem::TickAutomation()
 	}
 }
 
-void URubberbandRecordingSubsystem::ApplySmoothingOverrides() const
+void URubberbandRecordingSubsystem::SaveSmoothing(URubberbandMovementComponent& M)
+{
+	if (OriginalSmoothing.Contains(&M)) { return; }
+	OriginalSmoothing.Add(&M, FOriginalSmoothing{M.NetworkSmoothingMode, M.NetworkSimulatedSmoothLocationTime,
+		M.HasPredictionData_Client() ? M.GetPredictionData_Client_Character()->SmoothNetUpdateTime : M.NetworkSimulatedSmoothLocationTime,
+		M.JitterGain, M.JitterDeadZone, M.MaxSmoothTime, M.MaxCatchUpSpeed, M.RateLimitMaxOffset,
+		M.BufferDelay, M.BufferJitterGain, M.BufferBaseDelay, M.bObserverResearchEnabled, M.bAdaptiveSmoothing,
+		M.bAdaptiveTime, M.bRateLimit, M.bInterpBuffer, M.bBufferAdaptive, static_cast<bool>(M.bNetworkAlwaysReplicateTransformUpdateTimestamp)});
+}
+
+void URubberbandRecordingSubsystem::RestoreSmoothing(URubberbandMovementComponent& M, const FOriginalSmoothing& O)
+{
+	M.NetworkSmoothingMode = O.Mode; M.NetworkSimulatedSmoothLocationTime = O.Time;
+	M.JitterGain = O.Gain; M.JitterDeadZone = O.DeadZone; M.MaxSmoothTime = O.MaxTime;
+	M.MaxCatchUpSpeed = O.CatchUp; M.RateLimitMaxOffset = O.MaxOffset;
+	M.BufferDelay = O.BufDelay; M.BufferJitterGain = O.BufGain; M.BufferBaseDelay = O.BufBase;
+	M.bObserverResearchEnabled = O.bEnabled; M.bAdaptiveSmoothing = O.bAdaptive;
+	M.bAdaptiveTime = O.bTime; M.bRateLimit = O.bRate; M.bInterpBuffer = O.bBuffer;
+	M.bBufferAdaptive = O.bBufAdaptive; M.bNetworkAlwaysReplicateTransformUpdateTimestamp = O.bTimestamp;
+	M.ResetObserverResearchState();
+	if (M.HasPredictionData_Client())
+	{
+		M.GetPredictionData_Client_Character()->SmoothNetUpdateTime = O.CachedTime;
+	}
+}
+
+void URubberbandRecordingSubsystem::RestoreAllSmoothing()
+{
+	for (const auto& Pair : OriginalSmoothing)
+	{
+		if (auto* M = Pair.Key.Get()) { RestoreSmoothing(*M, Pair.Value); }
+	}
+	OriginalSmoothing.Reset();
+}
+
+void URubberbandRecordingSubsystem::ApplySprintTrialSmoothing()
+{
+	const int32 Mode = GetWorld()->WorldType == EWorldType::PIE ? CVarRbSprintTrials.GetValueOnGameThread() : 0;
+	if (Mode != 1 && Mode != 2) { RestoreAllSmoothing(); return; }
+	for (TActorIterator<ASprintTrialCharacter> It(GetWorld()); It; ++It)
+	{
+		auto* M = Cast<URubberbandMovementComponent>(It->GetCharacterMovement());
+		if (!M) { continue; }
+		if (It->HasAuthority())
+		{
+			SaveSmoothing(*M);
+			M->bNetworkAlwaysReplicateTransformUpdateTimestamp = true;
+		}
+		if (It->GetLocalRole() != ROLE_SimulatedProxy || IsServer()) { continue; }
+		SaveSmoothing(*M);
+		if (!M->bObserverResearchEnabled || M->bAdaptiveSmoothing != (Mode == 2))
+		{
+			M->ResetObserverResearchState();
+			UE_LOG(LogRubberbandRecorder, Display, TEXT("[A+C] %s observer mode=%d"), *It->GetName(), Mode);
+		}
+		M->bObserverResearchEnabled = true; M->bAdaptiveSmoothing = Mode == 2;
+		M->bAdaptiveTime = true; M->bRateLimit = false; M->bInterpBuffer = false;
+		M->JitterGain = 7.6f; M->JitterDeadZone = 0.010f; M->MaxSmoothTime = 0.25f;
+		M->NetworkSmoothingMode = ENetworkSmoothingMode::Exponential;
+		M->NetworkSimulatedSmoothLocationTime = 0.06f;
+		if (M->HasPredictionData_Client()) { M->GetPredictionData_Client_Character()->SmoothNetUpdateTime = M->ComputeSmoothTime(); }
+	}
+	for (auto It = OriginalSmoothing.CreateIterator(); It; ++It) { if (!It.Key().IsValid()) { It.RemoveCurrent(); } }
+}
+
+void URubberbandRecordingSubsystem::ApplySmoothingOverrides()
 {
 	if (IsServer()) { return; }
 	const int32 Mode = CVarRbSmoothMode.GetValueOnGameThread();
 	const float Time = CVarRbSmoothTime.GetValueOnGameThread();
-	if (Mode < 0 && Time <= 0.f) { return; }
+	if (Mode < 0 && Time <= 0.f) { RestoreAllSmoothing(); return; }
 	for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
 	{
 		UCharacterMovementComponent* Movement = It->GetCharacterMovement();
-		if (!Movement || It->GetLocalRole() != ROLE_SimulatedProxy) { continue; }
+		if (!Movement || !It->IsA<ARubberbandCharacter>() || It->GetLocalRole() != ROLE_SimulatedProxy) { continue; }
 		URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(Movement);
+		if (!Rubber) { continue; }
+		SaveSmoothing(*Rubber);
+		Rubber->bObserverResearchEnabled = true;
 		if (Mode == 4)
 		{
 			Movement->NetworkSmoothingMode = ENetworkSmoothingMode::Exponential;
@@ -654,6 +734,9 @@ void URubberbandRecordingSubsystem::StopRecording(const FString& Reason)
 void URubberbandRecordingSubsystem::Deinitialize()
 {
 	StopRecording(TEXT("WorldEnd"));
+	RestoreAllSmoothing();
+	for (const auto& Pair : OriginalSpeeds) { if (auto* M = Pair.Key.Get()) { M->MaxWalkSpeed = Pair.Value; } }
+	OriginalSpeeds.Reset();
 	Super::Deinitialize();
 }
 
@@ -665,6 +748,7 @@ void URubberbandRecordingSubsystem::SampleCharacters(float DeltaTime)
 	for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
 	{
 		const ACharacter& Character = **It;
+		if (!Character.IsA<ARubberbandCharacter>()) { continue; }
 		const int32 PlayerId = RbPlayerIdOf(Character);
 		const UCharacterMovementComponent* Movement = Character.GetCharacterMovement();
 		if (PlayerId < 0 || !Movement) { continue; }
@@ -694,7 +778,7 @@ void URubberbandRecordingSubsystem::SampleCharacters(float DeltaTime)
 void URubberbandRecordingSubsystem::RecordCorrection(const ACharacter& Character, const FVector& OldLocation, const FVector& NewLocation,
 	float Speed, float ServerStateTime, float Jitter, float ArrivalGap)
 {
-	if (!bRecording || IsServer()) { return; }
+	if (!bRecording || IsServer() || !RubberbandResearchScope::IsC(GetWorld()) || !Character.IsA<ARubberbandCharacter>()) { return; }
 	const UCharacterMovementComponent* Movement = Character.GetCharacterMovement();
 	const float Distance = FVector::Dist(OldLocation, NewLocation);
 	FCorrectionState& State = Corrections.FindOrAdd(RbPlayerIdOf(Character));
@@ -713,7 +797,7 @@ void URubberbandRecordingSubsystem::RecordCorrection(const ACharacter& Character
 
 void URubberbandRecordingSubsystem::RecordScriptEvent(const APawn& Pawn, const FString& Event, int32 Loop, int32 StepIndex, FName StepName)
 {
-	if (!bRecording) { return; }
+	if (!bRecording || !RubberbandResearchScope::IsC(GetWorld()) || !Pawn.IsA<ARubberbandCharacter>()) { return; }
 	Files.Add(RoleTag + TEXT("_script.csv"),
 		TEXT("RunId,Condition,PlayerId,HostTime,ServerTime,Event,Loop,StepIndex,StepName,PosX,PosY,PosZ"),
 		FString::Printf(TEXT("%s,%s,%d,%.6f,%.6f,%s,%d,%d,%s,%s"),

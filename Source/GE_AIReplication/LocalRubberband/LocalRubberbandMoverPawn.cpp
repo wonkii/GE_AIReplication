@@ -1,6 +1,7 @@
 #include "LocalRubberbandMoverPawn.h"
 #include "LocalRubberbandCharacter.h"
 #include "TxInputSequence.h"
+#include "ABCWalkInput.h"
 #include "Net/UnrealNetwork.h"
 #include "HAL/PlatformTime.h"
 #include "Components/SceneComponent.h"
@@ -204,7 +205,13 @@ FVector ALocalRubberbandMoverPawn::GetMoveIntent() const
     if (bTestInput) return TestIntent.GetClampedToMaxSize(1.f);
 #endif
     const FRotationMatrix Yaw(FRotator(0.f,GetController()->GetControlRotation().Yaw,0.f));
-    return (Yaw.GetUnitAxis(EAxis::X)*MoveAxes.Y+Yaw.GetUnitAxis(EAxis::Y)*MoveAxes.X).GetClampedToMaxSize(1.f);
+    const FVector Raw=(Yaw.GetUnitAxis(EAxis::X)*MoveAxes.Y+Yaw.GetUnitAxis(EAxis::Y)*MoveAxes.X).GetClampedToMaxSize(1.f);
+    if (bABCIntegration)
+    {
+        const auto Intent=ABCIntegration::MoveIntent({Raw.X,Raw.Y},IsABCWalkRequested());
+        return FVector(Intent.x,Intent.y,0.);
+    }
+    return Raw;
 }
 void ALocalRubberbandMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMoverInputCmdContext& Cmd)
 {
@@ -216,6 +223,7 @@ void ALocalRubberbandMoverPawn::ProduceInput_Implementation(int32 SimTimeMs, FMo
     {
         if (++ProducedInputSequence==0) ++ProducedInputSequence;
         Cmd.InputCollection.FindOrAddMutableDataByType<FTxInputSequence>().Sequence=ProducedInputSequence;
+        if (bABCIntegration) Cmd.InputCollection.FindOrAddMutableDataByType<FABCWalkInput>().bWalk=IsABCWalkRequested();
     }
     Input.ControlRotation=Control;
     Input.SetMoveInput(EMoveInputType::DirectionalIntent,Intent);
@@ -245,6 +253,7 @@ void ALocalRubberbandMoverPawn::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
     UpdateRecoveryPresentation(DeltaSeconds);
     SendAmrHistory();
+    if (bABCIntegration && HasAuthority()) PublishABCSample();
     // Only the position follows Display; retain the original root/control
     // orientation policy. Do not inherit the display's speculative yaw.
     CameraFollowAnchor->SetWorldRotation(Capsule->GetComponentQuat());
@@ -286,6 +295,8 @@ void ALocalRubberbandMoverPawn::GetLifetimeReplicatedProps(TArray<FLifetimePrope
     DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,ConsumedInputSequence,COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,AmrGeneration,COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(ALocalRubberbandMoverPawn,AmrResult,COND_OwnerOnly);
+    DOREPLIFETIME(ALocalRubberbandMoverPawn,bABCIntegration);
+    DOREPLIFETIME(ALocalRubberbandMoverPawn,ABCSample);
 }
 
 void ALocalRubberbandMoverPawn::ObserveServerInput(const FMoverTimeStep& Step,const FMoverInputCmdContext& Cmd)
@@ -300,6 +311,7 @@ void ALocalRubberbandMoverPawn::ObserveServerInput(const FMoverTimeStep& Step,co
         TxTickRows+=FString::Printf(TEXT("%.6f,%d,%u,%.6f,%.6f\n"),FPlatformTime::Seconds(),Step.ServerFrame,Marker?Marker->Sequence:0u,V.X,V.Y);
     }
 #endif
+    if (bABCIntegration) ObserveABCInput(Cmd);
     if (IsAmrEnabled()) ObserveAmrFrame(Step,Cmd);
     // Native ACK remains independent of AMR: receipt is not approval.
     // A held/repeated command must not look like a fresh acknowledgement.

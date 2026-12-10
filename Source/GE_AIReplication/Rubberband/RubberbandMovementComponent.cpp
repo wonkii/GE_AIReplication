@@ -1,4 +1,5 @@
 #include "RubberbandMovementComponent.h"
+#include "ObserverJitter.h"
 #include "RubberbandRecordingSubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -9,17 +10,18 @@ void URubberbandMovementComponent::UpdateJitter()
 	if (!World || !CharacterOwner) { return; }
 	const double Arrival = World->GetRealTimeSeconds();
 	const float ServerStamp = CharacterOwner->GetReplicatedServerLastTransformUpdateTimeStamp();
-	LastGap = LastArrival >= 0.0 ? static_cast<float>(Arrival - LastArrival) : 0.f;
-	// RFC 3550 6.4.1: D = (R_i - R_j) - (S_i - S_j), J += (|D| - J) / 16. Clock offsets cancel.
-	// Stamps of 0 (not replicated) or not newer (duplicate/reordered state) carry no timing information.
-	// Pauses (no updates while standing still) are not jitter: skip them (see JitterMaxGap).
-	if (ServerStamp > 0.f && LastServerStamp > 0.f && ServerStamp > LastServerStamp && LastArrival >= 0.0 && LastGap <= JitterMaxGap)
+	if (ObserverJitter::Update(Arrival, ServerStamp, JitterMaxGap, LastArrival, LastServerStamp, Jitter, LastGap))
 	{
-		const double D = (Arrival - LastArrival) - static_cast<double>(ServerStamp - LastServerStamp);
-		Jitter += (static_cast<float>(FMath::Abs(D)) - Jitter) / 16.f;
+		StateBuffer.Reset(); bHasClockOffset = false; ClockOffset = 0.0;
 	}
-	if (ServerStamp > LastServerStamp) { LastServerStamp = ServerStamp; }
-	LastArrival = Arrival;
+}
+
+void URubberbandMovementComponent::ResetObserverResearchState()
+{
+	LastArrival = -1.0; LastServerStamp = -1.f; Jitter = 0.f; LastGap = 0.f;
+	StateBuffer.Reset(); bHasClockOffset = false; ClockOffset = 0.0;
+	bRateLimitedLastFrame = false;
+	GhostOffset = FVector::ZeroVector; bGhostValid = false;
 }
 
 float URubberbandMovementComponent::ComputeSmoothTime() const
@@ -39,7 +41,7 @@ bool URubberbandMovementComponent::GetGhostLocation(FVector& OutLocation) const
 void URubberbandMovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	if (bGhostValid && DeltaTime > 0.f)
+	if (bObserverResearchEnabled && bGhostValid && DeltaTime > 0.f)
 	{
 		// Same decay as the engine's Exponential SmoothClientPosition_Interpolate (faster when stopped).
 		const float T = Velocity.IsZero() ? 0.05f * GhostSmoothTime : GhostSmoothTime;
@@ -112,7 +114,7 @@ FString URubberbandMovementComponent::TuningLabel(float Gain, float MaxTime)
 void URubberbandMovementComponent::SmoothCorrection(const FVector& OldLocation, const FQuat& OldRotation,
 	const FVector& NewLocation, const FQuat& NewRotation)
 {
-	const bool bSimulated = CharacterOwner && CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy;
+	const bool bSimulated = bObserverResearchEnabled && CharacterOwner && CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy;
 	if (bSimulated)
 	{
 		UpdateJitter();
@@ -124,7 +126,7 @@ void URubberbandMovementComponent::SmoothCorrection(const FVector& OldLocation, 
 		else if (Dist > NetworkMaxSmoothUpdateDistance) { GhostOffset += NewToOld.GetSafeNormal() * NetworkMaxSmoothUpdateDistance; }
 		else { GhostOffset += NewToOld; }
 		bGhostValid = true;
-		if (bAdaptiveSmoothing && NetworkSmoothingMode == ENetworkSmoothingMode::Exponential)
+		if (NetworkSmoothingMode == ENetworkSmoothingMode::Exponential)
 		{
 			// M2: Exponential smoothing reads the cached time every frame; set it per correction.
 			if (FNetworkPredictionData_Client_Character* Data = GetPredictionData_Client_Character()) { Data->SmoothNetUpdateTime = ComputeSmoothTime(); }
@@ -142,6 +144,7 @@ void URubberbandMovementComponent::SmoothCorrection(const FVector& OldLocation, 
 void URubberbandMovementComponent::SmoothClientPosition(float DeltaSeconds)
 {
 	bRateLimitedLastFrame = false;
+	if (!bObserverResearchEnabled) { Super::SmoothClientPosition(DeltaSeconds); return; }
 	FNetworkPredictionData_Client_Character* Data = bAdaptiveSmoothing && bRateLimit
 		&& NetworkSmoothingMode == ENetworkSmoothingMode::Exponential
 		&& CharacterOwner && CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy && HasPredictionData_Client()

@@ -18,7 +18,7 @@ $env:uebp_FinalLogFolder = $env:uebp_LogFolder
 try {
 & $uat BuildCookRun "-project=$projectFile" -noP4 -platform=Win64 -clientconfig=Development `
     -build -cook -stage -pak -package -archive "-archivedirectory=$OutputDirectory" `
-    '-map=/Game/JWJ/Lv_Jang+/Game/ThirdPerson/Lvl_ThirdPerson+/Game/SharpMovementExperiment/Maps/SharpMovementExperiment' `
+    '-map=/Game/JWJ/Lv_Jang+/Game/ThirdPerson/Lvl_ThirdPerson+/Game/SharpMovementExperiment/Maps/SharpMovementExperiment+/Game/SCB/LocalRubberband/Lv_LocalRubberband+/Game/SCB/LocalRubberband/Lv_LocalRubberbandCompare+/Game/SCB/LocalRubberband/Lv_LocalRubberbandManual+/Game/YHJ/Rubberband/Lv_Rubberband+/Game/YHJ/Lv_HitWallTest' `
     '-ubtargs=-NoUBA -NoXGE -MaxParallelActions=2' -unattended -utf8output 2>&1 | Tee-Object -FilePath (Join-Path $OutputDirectory 'package.log')
 $packageExitCode = $LASTEXITCODE
 }

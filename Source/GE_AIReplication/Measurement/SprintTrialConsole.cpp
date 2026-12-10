@@ -11,6 +11,7 @@
 #include "SprintTrialVideo.h"
 #include "SprintTapCompare.h"
 #include "SprintTapReport.h"
+#include "Rubberband/RubberbandResearchScope.h"
 #include "Camera/CameraActor.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
@@ -805,6 +806,10 @@ namespace
 			Manifest = MakeShared<FJsonObject>();
 			Manifest->SetStringField(TEXT("RunId"), RunId);
 			Manifest->SetStringField(TEXT("Command"), Command);
+			const auto* ObserverCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("rb.SprintTrials"));
+			const int32 RequestedObserverMode = ObserverCVar ? ObserverCVar->GetInt() : 0;
+			const int32 ObserverMode = RubberbandResearchScope::IsA(Owner.World.Get()) && (RequestedObserverMode == 1 || RequestedObserverMode == 2) ? RequestedObserverMode : 0;
+			Manifest->SetNumberField(TEXT("ObserverResearchMode"), ObserverMode);
 			if (Options.bTapCompare)
 			{
 				Manifest->SetStringField(TEXT("Environment"), TEXT("PIE-Dedicated"));
@@ -850,10 +855,11 @@ namespace
 			Manifest->SetNumberField(TEXT("OwnerLagMinMs"), Options.Emulation.X);
 			Manifest->SetNumberField(TEXT("OwnerLagMaxMs"), Options.Emulation.Y);
 			if (!Options.bTapCompare) { Manifest->SetNumberField(TEXT("OwnerLossPercentPerDirection"), Options.Emulation.Z); }
-			const FString Condition = FString::Printf(TEXT("%s|%s|%s|%g|%g|%s|%s|%d,%d,%d|%.3f,%.3f,%.3f|%.3f"), *Map,
+			FString Condition = FString::Printf(TEXT("%s|%s|%s|%g|%g|%s|%s|%d,%d,%d|%.3f,%.3f,%.3f|%.3f"), *Map,
 				*Options.Scenario, *Options.Network, USprintTrialPolicy::WalkSpeed, USprintTrialPolicy::RunSpeed,
 				*EngineVersion, *TrialBuild, Options.Emulation.X, Options.Emulation.Y, Options.Emulation.Z,
 				StartFoot.X, StartFoot.Y, StartFoot.Z, Heading.Yaw);
+			if (ObserverMode != 0) { Condition += FString::Printf(TEXT("|ObserverResearch=%d"), ObserverMode); }
 			Manifest->SetStringField(TEXT("ConditionHash"), FString::Printf(TEXT("%08x"), FCrc::StrCrc32(*Condition)));
 			if (Options.bProfile)
 			{

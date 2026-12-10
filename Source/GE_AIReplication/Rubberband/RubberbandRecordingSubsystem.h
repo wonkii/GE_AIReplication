@@ -1,12 +1,14 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "../SharpMovement/Measurement/SharpRecordingFiles.h"
 #include "RubberbandRecordingSubsystem.generated.h"
 
 class ACharacter;
 class ACameraActor;
 class UCharacterMovementComponent;
+class URubberbandMovementComponent;
 class APawn;
 class AActor;
 class UPoseableMeshComponent;
@@ -46,6 +48,7 @@ class GE_AIREPLICATION_API URubberbandRecordingSubsystem : public UTickableWorld
 public:
 	/** rb.View.Reset: clear the video overlay's pop counters. */
 	void ResetViewCountersPublic() { ResetViewCounters(); }
+	void EndBatchRecording(const FString& Reason) { StopRecording(Reason); RestoreAllSmoothing(); }
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 	virtual void Deinitialize() override;
@@ -99,7 +102,18 @@ private:
 
 	void StartRecording();
 	void StopRecording(const FString& Reason);
-	void ApplySmoothingOverrides() const;
+	struct FOriginalSmoothing
+	{
+		ENetworkSmoothingMode Mode;
+		float Time, CachedTime, Gain, DeadZone, MaxTime, CatchUp, MaxOffset, BufDelay, BufGain, BufBase;
+		bool bEnabled, bAdaptive, bTime, bRate, bBuffer, bBufAdaptive, bTimestamp;
+	};
+	TMap<TWeakObjectPtr<URubberbandMovementComponent>, FOriginalSmoothing> OriginalSmoothing;
+	void SaveSmoothing(URubberbandMovementComponent& Movement);
+	void RestoreSmoothing(URubberbandMovementComponent& Movement, const FOriginalSmoothing& Original);
+	void RestoreAllSmoothing();
+	void ApplySmoothingOverrides();
+	void ApplySprintTrialSmoothing();
 	void SampleCharacters(float DeltaTime);
 	void WriteMeta(const FString& Outcome) const;
 	bool IsServer() const;

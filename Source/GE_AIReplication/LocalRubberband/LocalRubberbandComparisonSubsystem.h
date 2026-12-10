@@ -11,6 +11,7 @@ class APlayerController;
 class APawn;
 class USkeletalMeshComponent;
 class UInputMappingContext;
+class ACameraActor;
 
 // Editor-only TX fault injector and read-only presentation. Never drives recovery logic.
 UCLASS()
@@ -28,6 +29,18 @@ public:
 private:
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
     void RestoreNetwork();
+    void TickABCObserver(APlayerController* PC,double Now);
+    void RestoreABCObserverNetwork();
+    void SampleABC(ALocalRubberbandMoverPawn* P,bool bObserver,double Now);
+    TWeakObjectPtr<ALocalRubberbandMoverPawn> ABCObservedPawn;
+    TWeakObjectPtr<ACameraActor> ABCObserverCamera;
+    TWeakObjectPtr<UNetDriver> ABCObserverDriver;
+    FPacketSimulationSettings ABCObserverOriginal;
+    bool bABCObserverJitter=false,bPrevJ=false,bPrevK=false,bPrevO=false,bABCObserverReady=false;
+    FString ABCSampleRows, ABCSamplePath;
+    int32 ABCSampleCount=0;
+    double ABCPreviousSample=-1.;
+    FVector ABCPreviousDisplay=FVector::ZeroVector;
     bool StartDemoBurst(UNetDriver* Driver,double Now,double Duration);
     bool SpawnMover(APlayerController* PC);
     void OnPostActorTick(UWorld* World,ELevelTick TickType,float DeltaSeconds);

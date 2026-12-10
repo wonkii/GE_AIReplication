@@ -5,6 +5,7 @@
 #include "MoverSimulationTypes.h"
 #include "MoveLibrary/MovementUtilsTypes.h"
 #include "TxRecoveryState.h"
+#include "ABCIntegrationCore.h"
 #include "MovementRecovery/TxAmrTypes.h"
 #include "LocalRubberbandMoverPawn.generated.h"
 
@@ -17,6 +18,18 @@ class UCharacterMoverComponent;
 class UInputAction;
 class UCommonLegacyMovementSettings;
 struct FInputActionValue;
+
+// Diagnostic server sample. It is not an NP sync state or a client position.
+USTRUCT()
+struct FABCObserverSample
+{
+    GENERATED_BODY()
+    UPROPERTY() float ServerStamp=0.f;
+    UPROPERTY() uint32 Sequence=0;
+    UPROPERTY() bool bWalk=false;
+    UPROPERTY() bool bHasWalkState=false;
+    UPROPERTY() float IntentMagnitude=0.f;
+};
 
 // A project-owned TX recovery pawn. Mover/NetworkPrediction own movement, not this actor's Tick.
 UCLASS()
@@ -47,6 +60,19 @@ public:
     const FTxAmrResult& GetAmrResult() const { return AmrResult; }
     static const TCHAR* AmrStatusLabel(ETxAmrStatus Status);
     void SetAmrDemoEnabled(bool bEnable); // authority only; explicitly armed by editor demo
+    bool IsABCIntegration() const { return bABCIntegration; }
+    const FABCObserverSample& GetABCSample() const { return ABCSample; }
+    bool IsABCWalkRequested() const;
+    float GetABCJitter() const { return ABCJitter; }
+    float GetABCSmoothTime() const;
+    bool IsABCSampleFresh() const;
+    int32 GetABCObserverMode() const { return ABCObserverMode; }
+    bool IsABCObserverFilterApplied() const { return bABCVisualOverride; }
+    void UpdateABCObserverPresentation(float Dt);
+    void SetABCObserverMode(int32 Mode);
+#if WITH_EDITOR
+    void EnableABCIntegration(); // server, before possession; no runtime RPC
+#endif
 
 #if WITH_EDITOR
     void UseNativeWhenAmrOff(bool bEnable) { bNativeWhenAmrOff=bEnable; }
@@ -60,6 +86,17 @@ public:
     FString TxTickRows;
 #endif
 private:
+    UPROPERTY(Replicated) bool bABCIntegration=false;
+    UPROPERTY(ReplicatedUsing=OnRep_ABCSample) FABCObserverSample ABCSample;
+    FABCObserverSample ABCLatestInput; // server-only, copied at sample cadence
+    UFUNCTION() void OnRep_ABCSample();
+    void ObserveABCInput(const FMoverInputCmdContext& Cmd);
+    void PublishABCSample();
+    ABCIntegration::Filter ABCFilter;
+    double ABCLastArrival=-1., ABCNextSample=0.;
+    float ABCLastStamp=-1.f, ABCJitter=0.f, ABCGap=0.f;
+    int32 ABCObserverMode=2; // 0 native, 1 fixed, 2 adaptive
+    bool bABCVisualOverride=false;
 #if WITH_EDITOR
     bool bTestInput=false, bNativeWhenAmrOff=false;
     FVector DemoCameraDisplayOffset=FVector::ZeroVector;

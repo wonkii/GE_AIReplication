@@ -5,6 +5,9 @@
 
 #include "RubberbandInputScriptComponent.h"
 #include "RubberbandMovementComponent.h"
+#include "RubberbandResearchScope.h"
+#include "RubberbandRecordingSubsystem.h"
+#include "RubberbandCharacter.h"
 #include "Engine/Engine.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
@@ -45,6 +48,12 @@ namespace RubberbandBatchDetail
 		double PhaseStart = 0;
 		double WanderStart = 0; // real time the current W job started drifting
 		FTimerHandle Timer, WanderTimer;
+		FDelegateHandle CleanupHandle;
+		struct FSavedVariable { FString Value; EConsoleVariableFlags Priority; };
+		TMap<FString, FSavedVariable> SavedVariables;
+#if DO_ENABLE_NET_TEST
+		TMap<TWeakObjectPtr<UNetDriver>, FPacketSimulationSettings> SavedEmulation;
+#endif
 	};
 	TUniquePtr<FBatchState> Batch;
 
@@ -103,7 +112,17 @@ namespace RubberbandBatchDetail
 
 	void SetVariable(const TCHAR* Name, const FString& Value)
 	{
-		if (IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name)) { Variable->Set(*Value, ECVF_SetByConsole); }
+		if (IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name))
+		{
+			if (!Batch) { return; }
+			const FString Key(Name);
+			if (!Batch->SavedVariables.Contains(Key))
+			{
+				Batch->SavedVariables.Add(Key, FBatchState::FSavedVariable{Variable->GetString(), static_cast<EConsoleVariableFlags>(Variable->GetFlags() & ECVF_SetByMask)});
+			}
+			// Keep the original priority rather than promoting every variable to SetByConsole.
+			Variable->Set(*Value, Batch->SavedVariables.FindChecked(Key).Priority);
+		}
 	}
 
 	/** N0 | L<ms> | J<min>-<max> | W<min>-<max>[-S<ms>][-T<s>], optional -P<loss%> suffix (e.g. L200-P3, J100-300-P3, W100-300-S10).
@@ -161,7 +180,10 @@ namespace RubberbandBatchDetail
 		for (const FWorldContext& Context : GEngine->GetWorldContexts())
 		{
 			UWorld* Viewer = Context.World();
-			if (!Viewer || Viewer == MovingWorld || Viewer->GetNetMode() != NM_Client || !Viewer->GetNetDriver()) { continue; }
+			if (!RubberbandResearchScope::IsC(Viewer) || Viewer == MovingWorld || Viewer->WorldType != EWorldType::PIE
+				|| Viewer->GetNetMode() != NM_Client || !Viewer->GetNetDriver()) { continue; }
+			UNetDriver* Driver = Viewer->GetNetDriver();
+			if (!Batch->SavedEmulation.Contains(Driver)) { Batch->SavedEmulation.Add(Driver, Driver->PacketSimulationSettings); }
 			FPacketSimulationSettings Settings;
 			if (LagOverrideMs >= 0.f)
 			{
@@ -175,7 +197,7 @@ namespace RubberbandBatchDetail
 				Settings.PktIncomingLagMax = Job.LagMax;
 			}
 			Settings.PktIncomingLoss = Job.Loss;
-			Viewer->GetNetDriver()->SetPacketSimulationSettings(Settings);
+			Driver->SetPacketSimulationSettings(Settings);
 			++Applied;
 		}
 #endif
@@ -189,17 +211,47 @@ namespace RubberbandBatchDetail
 		{
 			World->GetTimerManager().ClearTimer(Batch->Timer);
 			World->GetTimerManager().ClearTimer(Batch->WanderTimer);
-			ApplyEmulation(World, FBatchJob());
 		}
-		if (URubberbandInputScriptComponent* Script = Batch->Script.Get()) { Script->StopScript(TEXT("BatchEnd")); }
-		SetVariable(TEXT("rb.Record"), TEXT("0"));
-		SetVariable(TEXT("rb.Ada.Gain"), FString::SanitizeFloat(GetDefault<URubberbandMovementComponent>()->JitterGain));
-		SetVariable(TEXT("rb.Ada.MaxTime"), FString::SanitizeFloat(GetDefault<URubberbandMovementComponent>()->MaxSmoothTime));
-		SetVariable(TEXT("rb.MoveSpeed"), TEXT("-1"));
-		SetVariable(TEXT("rb.Hitch.Ms"), TEXT("0"));
+		FWorldDelegates::OnWorldCleanup.Remove(Batch->CleanupHandle);
+		if (URubberbandInputScriptComponent* Script = Batch->Script.Get())
+		{
+			Script->bStopRecordingOnComplete = false; // no delayed global write after restoration
+			Script->StopScript(TEXT("BatchEnd"));
+		}
+		// Close metadata while the actual run settings are still in effect.
+		if (GEngine)
+		{
+			for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			{
+				UWorld* W = Context.World();
+				if (RubberbandResearchScope::IsC(W) && W->WorldType == EWorldType::PIE)
+					if (auto* Recorder = W->GetSubsystem<URubberbandRecordingSubsystem>()) { Recorder->EndBatchRecording(Reason); }
+			}
+		}
+#if DO_ENABLE_NET_TEST
+		for (const auto& Pair : Batch->SavedEmulation)
+		{
+			if (UNetDriver* Driver = Pair.Key.Get()) { Driver->SetPacketSimulationSettings(Pair.Value); }
+		}
+#endif
+		for (const auto& Pair : Batch->SavedVariables)
+		{
+			if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(*Pair.Key))
+			{
+				V->Set(*Pair.Value.Value, static_cast<EConsoleVariableFlags>(V->GetFlags() & ECVF_SetByMask));
+			}
+		}
 		UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch %s: %s (%d/%d runs). Analyse: python Scripts/Analysis/rubberband_metrics.py Saved/Experiments/Rubberband --batch %s, then python Scripts/Analysis/rubberband_sweep_plot.py <metrics output folder>"),
 			*Batch->BatchId, *Reason, Batch->Index, Batch->Jobs.Num(), *Batch->BatchId);
 		Batch.Reset();
+	}
+
+	void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources)
+	{
+		if (Batch && RubberbandResearchScope::IsC(World) && World->WorldType == EWorldType::PIE)
+		{
+			Finish(TEXT("WorldEnd"));
+		}
 	}
 
 	/** Every ~16 ms while a W job is active: move the viewers' lag along the curve. Small steps keep packet order. */
@@ -270,13 +322,14 @@ namespace RubberbandBatchDetail
 			if (!Batch->bScriptStarted)
 			{
 				Batch->bScriptStarted = true;
-				Script->bStopRecordingOnComplete = true; // turns rb.Record off 1 s after the last loop
+				Script->bStopRecordingOnComplete = false; // batch owns recording lifecycle
 				if (!Script->StartScript(Batch->Loops)) { Finish(TEXT("Script could not start")); return; }
 				return;
 			}
 			if (!Script->IsRunning()) { Enter(EPhase::Tail); }
 			return;
 		case EPhase::Tail:
+			if (Elapsed >= 1.0) { SetVariable(TEXT("rb.Record"), TEXT("0")); }
 			if (Elapsed < 2.0) { return; }
 			++Batch->Index;
 			Enter(EPhase::Apply);
@@ -291,11 +344,19 @@ namespace RubberbandBatchDetail
 
 	URubberbandInputScriptComponent* FindScript(UWorld* World, const TCHAR* Command)
 	{
-		APlayerController* Controller = World ? World->GetFirstPlayerController() : nullptr;
+		if (!RubberbandResearchScope::IsC(World) || World->WorldType != EWorldType::PIE || World->GetNetMode() != NM_Client)
+		{
+			UE_LOG(LogRubberbandBatch, Warning, TEXT("%s: use a client in Lv_Rubberband single-process PIE"), Command); return nullptr;
+		}
+		APlayerController* Controller = World->GetFirstPlayerController();
 		URubberbandInputScriptComponent* Script = Controller && Controller->GetPawn()
 			? Controller->GetPawn()->FindComponentByClass<URubberbandInputScriptComponent>() : nullptr;
 		if (Batch) { UE_LOG(LogRubberbandBatch, Warning, TEXT("%s: a batch is already running (rb.Batch.Stop to cancel)"), Command); return nullptr; }
-		if (!Script) { UE_LOG(LogRubberbandBatch, Warning, TEXT("%s: type it in the window of the character that should move"), Command); }
+		if (!Script || !Controller->GetPawn()->IsA<ARubberbandCharacter>())
+		{ UE_LOG(LogRubberbandBatch, Warning, TEXT("%s: type it in the window of the C research character"), Command); return nullptr; }
+		const auto* Record = IConsoleManager::Get().FindConsoleVariable(TEXT("rb.Record"));
+		if (Script->IsRunning() || Script->bStopRecordingOnComplete || (Record && Record->GetInt() != 0))
+		{ UE_LOG(LogRubberbandBatch, Warning, TEXT("%s: stop existing script/recording first"), Command); return nullptr; }
 		return Script;
 	}
 
@@ -323,7 +384,21 @@ namespace RubberbandBatchDetail
 		State->BatchId = FDateTime::Now().ToString(IdFormat);
 		State->PhaseStart = World->GetRealTimeSeconds();
 		Batch = MoveTemp(State);
+		Batch->CleanupHandle = FWorldDelegates::OnWorldCleanup.AddStatic(&OnWorldCleanup);
 		SetVariable(TEXT("rb.Record"), TEXT("0"));
+		SetVariable(TEXT("rb.AutoScript"), TEXT("0"));
+		SetVariable(TEXT("rb.AutoQuit"), TEXT("0"));
+#if DO_ENABLE_NET_TEST
+		// C batch assumes a clean owner/server. Preserve their actual previous emulation too.
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+		{
+			UWorld* W = Context.World();
+			if (!RubberbandResearchScope::IsC(W) || W->WorldType != EWorldType::PIE || !W->GetNetDriver()) { continue; }
+			UNetDriver* Driver = W->GetNetDriver();
+			Batch->SavedEmulation.Add(Driver, Driver->PacketSimulationSettings);
+			Driver->SetPacketSimulationSettings(FPacketSimulationSettings());
+		}
+#endif
 		World->GetTimerManager().SetTimer(Batch->Timer, FTimerDelegate::CreateStatic(&BatchStep), 0.1f, true);
 		UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch %s: %d runs x %d loops (about %.0f min)"),
 			*Batch->BatchId, Batch->Jobs.Num(), Batch->Loops, Batch->Jobs.Num() * (Batch->Loops * 17.0 + 9.0) / 60.0);
@@ -403,3 +478,6 @@ namespace RubberbandBatchDetail
 	FAutoConsoleCommandWithWorld StopBatchCommand(TEXT("rb.Batch.Stop"), TEXT("Cancel rb.Batch and clear the emulation it set."),
 		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld*) { Finish(TEXT("Cancelled")); }));
 }
+
+
+bool RubberbandResearchScope::IsBatchActive() { return static_cast<bool>(RubberbandBatchDetail::Batch); }

@@ -19,6 +19,10 @@ class GE_AIREPLICATION_API URubberbandMovementComponent : public UCharacterMovem
 {
 	GENERATED_BODY()
 public:
+	explicit URubberbandMovementComponent(const FObjectInitializer& Initializer = FObjectInitializer::Get()) : Super(Initializer) {}
+	// Explicit research opt-in. The owner/server prediction path stays native.
+	bool bObserverResearchEnabled = false;
+	void ResetObserverResearchState();
 	virtual void SmoothCorrection(const FVector& OldLocation, const FQuat& OldRotation, const FVector& NewLocation, const FQuat& NewRotation) override;
 	virtual void SmoothClientPosition(float DeltaSeconds) override;
 	virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;

@@ -1,5 +1,9 @@
 # 문서 안내
 
+- **팀 통합 최신 패치:** [A+B+C 공통 Mover 파일럿](Integration/02_ABC_Mover_Pilot.md) — `ABC.PlayDemo` 조작자/관찰자 2클라이언트, UE 빌드/PIE 미검증.
+- **이전 통합 패치:** [A+C 공통 CMC 및 실험 격리](Integration/01_AC_Integration.md) — CMC 공통 기반, A+C 선택 비교, C 배치 복원, Cook 맵 보완. UE 5.8 빌드/PIE 미검증.
+- **C 관찰자 체감 완화:** [측정 설정](B_체감완화/01_측정설정.md) · [적응형 스무딩 설계](B_체감완화/02_적응형스무딩_설계.md). 기존 폴더명 B는 과거 명칭이며 현재 발표의 C에 해당한다.
+
 - **최신 중간 점검:** [Native/AMR 교차 실험 및 OBS 자동 녹화](LocalRubberband/08_AMR_Checkpoint_OBS.md) (252회 정량 / 84회 녹화, UE·OBS 실기 미검증).
 - **이전 데모 후보:** [AMR v0.2.1 — 순차 차분 이동 복구 및 PlayDemo](LocalRubberband/07_AMR_PlayDemo.md) (UE 빌드/PIE 미검증, 시각 완화 기준선 유지). [AMR 108회 자동 비교](LocalRubberband/02_Experiment_Guide.md).
 

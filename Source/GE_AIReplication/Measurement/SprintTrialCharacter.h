@@ -4,7 +4,7 @@
 #include "Camera/CameraTypes.h"
 #include "Components/ActorComponent.h"
 #include "GameFramework/Character.h"
-#include "GameFramework/CharacterMovementComponent.h"
+#include "Rubberband/RubberbandMovementComponent.h"
 #include "SprintTrialCharacter.generated.h"
 
 class UAnimInstance;
@@ -99,7 +99,7 @@ private:
 };
 
 UCLASS()
-class USprintObservedMovement : public UCharacterMovementComponent
+class USprintObservedMovement : public URubberbandMovementComponent
 {
 	GENERATED_BODY()
 

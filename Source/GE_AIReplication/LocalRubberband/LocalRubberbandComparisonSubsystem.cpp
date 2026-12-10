@@ -43,6 +43,7 @@
 #include "TxTestPlan.h"
 #include "TxCheckpointPlan.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Camera/CameraActor.h"
 #include "MovementRecovery/TxAmrObservation.h"
 #endif
 
@@ -57,6 +58,9 @@ TStatId ULocalRubberbandComparisonSubsystem::GetStatId() const { RETURN_QUICK_DE
 namespace
 {
     bool bDemoArmed=false,bDemoClaimed=false;
+    bool bABCDemo=false,bABCObserverClaimed=false;
+    TWeakObjectPtr<UWorld> ABCOwnerWorld,ABCObserverWorld;
+    FString ABCSessionDir;
     bool bAmrSuite=false,bCheckpointSuite=false,bCheckpointRecord=false,bCheckpointVisualize=false;
     int32 CheckpointRepeats=3,CheckpointPair=-1,CheckpointFirstId=-1;
     bool bCheckpointManual=false;
@@ -130,8 +134,9 @@ namespace
         bDilationChanged=false;
         if (OldNP.IsSet()) { GetMutableDefault<UNetworkPredictionSettingsObject>()->Settings=OldNP.GetValue(); OldNP.Reset(); }
         bDemoArmed=bDemoClaimed=false; PlaySettings.Reset();
+        bABCDemo=bABCObserverClaimed=false; ABCOwnerWorld.Reset(); ABCObserverWorld.Reset();
     }
-    void StartTxDemo()
+    void StartTxDemo(bool bABC=false)
     {
         if (!GEditor || bDemoArmed || GEditor->PlayWorld || GEditor->GetPlaySessionRequest().IsSet()) return;
         const FString Map=TEXT("/Game/SCB/LocalRubberband/Lv_LocalRubberbandCompare");
@@ -160,7 +165,7 @@ namespace
         NP->Settings.MaximumRemoteInputFaultLimit=2;
         PlaySettings.Reset(DuplicateObject<ULevelEditorPlaySettings>(GetDefault<ULevelEditorPlaySettings>(),GetTransientPackage()));
         auto* S=PlaySettings.Get();
-        S->SetPlayNetMode(PIE_Client); S->SetPlayNumberOfClients(1); S->SetRunUnderOneProcess(true);
+        S->SetPlayNetMode(PIE_Client); S->SetPlayNumberOfClients(bABC?2:1); S->SetRunUnderOneProcess(true);
         S->bLaunchSeparateServer=false; S->NetworkEmulationSettings.bIsNetworkEmulationEnabled=false;
         if (bAutoSuite && AutoPort>0)
         {
@@ -177,6 +182,13 @@ namespace
             UE_LOG(LogTemp,Display,TEXT("[TXTest] PIE port configured: worker=%d port=%u"),AutoWorker,static_cast<uint32>(ActualPort));
         }
         S->ClientFixedFPS.Reset(); S->ServerFixedFPS=0; S->GameGetsMouseControl=true;
+        bABCDemo=bABC; bABCObserverClaimed=false; ABCOwnerWorld.Reset(); ABCObserverWorld.Reset();
+        if (bABC)
+        {
+            ABCSessionDir=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("ABCIntegration"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
+            IFileManager::Get().MakeDirectory(*ABCSessionDir,true);
+            UE_LOG(LogTemp,Display,TEXT("[ABC] Launch: owner + observer + dedicated server; output %s"),*ABCSessionDir);
+        }
         bDemoArmed=true; bDemoClaimed=false; ArmedAt=FPlatformTime::Seconds();
         if (EndHandle.IsValid()) FEditorDelegates::EndPIE.Remove(EndHandle);
         EndHandle=FEditorDelegates::EndPIE.AddLambda([](bool){
@@ -185,7 +197,7 @@ namespace
         });
         if (Watchdog.IsValid()) FTSTicker::GetCoreTicker().RemoveTicker(Watchdog);
         Watchdog=FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float){
-            if (!bDemoArmed || bDemoClaimed) return false;
+            if (!bDemoArmed || (bDemoClaimed && (!bABCDemo || bABCObserverClaimed))) return false;
             if (FPlatformTime::Seconds()-ArmedAt<60.) return true;
             UE_LOG(LogTemp,Error,TEXT("[TX] PIE startup timeout."));
             if (GEditor && GEditor->PlayWorld) GEditor->RequestEndPlayMap(); else RestoreLaunch();
@@ -196,6 +208,7 @@ namespace
         Params.EditorPlaySettings=S; GEditor->RequestPlaySession(Params);
     }
     FAutoConsoleCommand LaunchTxCommand(TEXT("Ravs.PlayDemo"),TEXT("Launch TX recovery demo with server AMR comparison (M toggle, F/G manual loss, R random)."),FConsoleCommandDelegate::CreateLambda([](){ if (!bAutoSuite) StartTxDemo(); }));
+    FAutoConsoleCommand LaunchABCCommand(TEXT("ABC.PlayDemo"),TEXT("Launch combined Mover A/B/C pilot: owner Shift walk, F/G loss, M AMR; observer J jitter, K smoothing, O recenter."),FConsoleCommandDelegate::CreateLambda([](){ if (!bAutoSuite) StartTxDemo(true); }));
     void RunSuite(const TArray<FString>& Args,bool bAmr,bool bCheckpoint=false,bool bEditorManual=false,int32 EditorPair=-1)
     {
         if (!GEditor || bAutoSuite || bDemoArmed || GEditor->PlayWorld || GEditor->GetPlaySessionRequest().IsSet()) return;
@@ -395,6 +408,7 @@ bool ULocalRubberbandComparisonSubsystem::SpawnMover(APlayerController* PC)
     auto* New=Server->SpawnActor<ALocalRubberbandMoverPawn>(ALocalRubberbandMoverPawn::StaticClass(),Start->GetActorTransform(),Params);
     if (!New || !New->IsComparisonReady())
     { if (New) New->Destroy(); Old->SetActorEnableCollision(bOldCollision); return false; }
+    if (bABCDemo) New->EnableABCIntegration();
     ServerPC->Possess(New);
     if (ServerPC->GetPawn()!=New)
     { New->Destroy(); Old->SetActorEnableCollision(bOldCollision); ServerPC->Possess(Old); return false; }
@@ -427,8 +441,15 @@ bool ULocalRubberbandComparisonSubsystem::StartDemoBurst(UNetDriver* Driver,doub
 
 void ULocalRubberbandComparisonSubsystem::OnPostActorTick(UWorld* W,ELevelTick,float Dt)
 {
-    if (W!=GetWorld() || !bReady || !DemoPawn.IsValid()) return;
+    if (W!=GetWorld()) return;
+    if (bABCObserverReady && ABCObservedPawn.IsValid())
+    {
+        ABCObservedPawn->UpdateABCObserverPresentation(Dt);
+        SampleABC(ABCObservedPawn.Get(),true,FPlatformTime::Seconds());
+    }
+    if (!bReady || !DemoPawn.IsValid()) return;
     auto* P=DemoPawn.Get();
+    if (P->IsABCIntegration()) SampleABC(P,false,FPlatformTime::Seconds());
     if (bAutoSuite) {
         const double T=bAutoStarted?FPlatformTime::Seconds()-AutoStart:0.;
         if (bAutoStarted && !bCaseDone && AutoServer.IsValid() && (!bCheckpointSuite || (T>=-1. && (bCheckpointManual || T<=TxCheckpoint::EndAt))))
@@ -797,6 +818,104 @@ void ULocalRubberbandComparisonSubsystem::FinishAutoCase(const TCHAR* Reason,con
     if (GEditor) GEditor->RequestEndPlayMap();
 }
 
+void ULocalRubberbandComparisonSubsystem::RestoreABCObserverNetwork()
+{
+    if (bABCObserverJitter && ABCObserverDriver.IsValid()) ABCObserverDriver->SetPacketSimulationSettings(ABCObserverOriginal);
+    bABCObserverJitter=false; ABCObserverDriver.Reset();
+}
+
+void ULocalRubberbandComparisonSubsystem::TickABCObserver(APlayerController* PC,double Now)
+{
+    auto* W=GetWorld();
+    auto* Target=ABCObservedPawn.Get();
+    if (!Target)
+    {
+        if (bABCObserverReady) { RestoreABCObserverNetwork(); bABCObserverClaimed=false; if (GEditor) GEditor->RequestEndPlayMap(); return; }
+        for (TActorIterator<ALocalRubberbandMoverPawn> It(W); It; ++It)
+            if (It->IsABCIntegration() && It->IsComparisonReady() && It->GetLocalRole()==ROLE_SimulatedProxy) { Target=*It; break; }
+        if (!Target) return;
+        ABCObservedPawn=Target;
+    }
+    if (Target->GetLocalRole()!=ROLE_SimulatedProxy) { RestoreABCObserverNetwork(); if (GEditor) GEditor->RequestEndPlayMap(); return; }
+    if (!bABCObserverReady)
+    {
+        // Remove the observer's default CMC pawn from the trial: it would be
+        // an unrelated collision obstacle. The local camera is not replicated.
+        APlayerController* ObserverServerPC=PC->GetPawn()?ServerController(PC->GetPawn()):nullptr;
+        if (PC->GetPawn() && !ObserverServerPC) return;
+        auto* Cam=W->SpawnActor<ACameraActor>();
+        if (!Cam) { if (GEditor) GEditor->RequestEndPlayMap(); return; }
+        ABCObserverCamera=Cam;
+        if (ObserverServerPC)
+        {
+            APawn* Old=ObserverServerPC->GetPawn();
+            if (Old && !Cast<ALocalRubberbandCharacter>(Old)) { Cam->Destroy(); if (GEditor) GEditor->RequestEndPlayMap(); return; }
+            ObserverServerPC->UnPossess();
+            if (Old) Old->Destroy();
+        }
+        Cam->SetActorLocationAndRotation(Target->GetActorLocation()+FVector(-750.,0.,1600.),FRotator(-65.,0.,0.));
+        PC->SetViewTarget(Cam);
+        PC->SetIgnoreMoveInput(true); PC->SetIgnoreLookInput(true);
+        ABCSamplePath=FPaths::Combine(ABCSessionDir,TEXT("observer.csv"));
+        bABCObserverReady=bABCObserverClaimed=true;
+        UE_LOG(LogTemp,Display,TEXT("[ABC] OBSERVER: %s | J RX jitter, K mode, O camera recenter"),*W->GetName());
+    }
+    if (auto* Cam=ABCObserverCamera.Get())
+    {
+        if (PC->GetViewTarget()!=Cam) PC->SetViewTarget(Cam);
+    }
+    else { RestoreABCObserverNetwork(); if (GEditor) GEditor->RequestEndPlayMap(); return; }
+    const bool J=PC->IsInputKeyDown(EKeys::J),K=PC->IsInputKeyDown(EKeys::K),O=PC->IsInputKeyDown(EKeys::O);
+    if (J && !bPrevJ)
+    {
+        if (bABCObserverJitter) RestoreABCObserverNetwork();
+        else if (auto* Driver=W->GetNetDriver())
+        {
+            ABCObserverOriginal=Driver->PacketSimulationSettings;
+            auto Fault=ABCObserverOriginal; Fault.PktIncomingLagMin=100; Fault.PktIncomingLagMax=300;
+            ABCObserverDriver=Driver; bABCObserverJitter=true; Driver->SetPacketSimulationSettings(Fault);
+            if (Driver->PacketSimulationSettings.PktIncomingLagMin!=100 || Driver->PacketSimulationSettings.PktIncomingLagMax!=300)
+            { RestoreABCObserverNetwork(); UE_LOG(LogTemp,Error,TEXT("[ABC] Observer jitter readback failed")); }
+        }
+        UE_LOG(LogTemp,Display,TEXT("[ABC] Observer RX jitter=%d"),int32(bABCObserverJitter));
+    }
+    if (K && !bPrevK) Target->SetABCObserverMode((Target->GetABCObserverMode()+1)%3);
+    if (O && !bPrevO)
+        if (auto* Cam=ABCObserverCamera.Get()) Cam->SetActorLocationAndRotation(Target->GetActorLocation()+FVector(-750.,0.,1600.),FRotator(-65.,0.,0.));
+    bPrevJ=J; bPrevK=K; bPrevO=O;
+    const TCHAR* Mode=Target->GetABCObserverMode()==0?TEXT("Native"):Target->GetABCObserverMode()==1?TEXT("Fixed"):TEXT("Ada-T pilot");
+    DrawDebugString(W,Target->GetDisplayAnchor()->GetComponentLocation()+FVector(0,0,220),
+        FString::Printf(TEXT("ABC OBSERVER | %s | J %.1fms | tau %.1fms | RX %s | %s"),Mode,Target->GetABCJitter()*1000.,Target->GetABCSmoothTime()*1000.,
+            bABCObserverJitter?TEXT("100-300ms"):TEXT("normal"),Target->IsABCObserverFilterApplied()?TEXT("filter active"):TEXT("native / fallback")),nullptr,FColor::White,.1f,true);
+    DrawDebugSphere(W,Target->GetNativeVisualAnchor()->GetComponentLocation(),18.f,12,FColor::Blue,false,.1f);
+    DrawDebugSphere(W,Target->GetDisplayAnchor()->GetComponentLocation(),24.f,12,FColor::Green,false,.1f);
+    if (GEngine) GEngine->AddOnScreenDebugMessage(912345,.25f,FColor::Green,
+        FString::Printf(TEXT("ABC OBSERVER | J RX jitter %s | K mode %s | O recenter | heartbeat %.1fms"),bABCObserverJitter?TEXT("ON"):TEXT("OFF"),Mode,Target->GetABCJitter()*1000.));
+    (void)Now;
+}
+
+void ULocalRubberbandComparisonSubsystem::SampleABC(ALocalRubberbandMoverPawn* P,bool bObserver,double Now)
+{
+    if (!P || ABCSamplePath.IsEmpty() || ABCSampleCount>=120000 || !P->GetDisplayAnchor() || !P->GetNativeVisualAnchor()) return;
+    const auto Root=P->GetActorLocation(),Native=P->GetNativeVisualAnchor()->GetComponentLocation(),Display=P->GetDisplayAnchor()->GetComponentLocation();
+    const double Dt=Now-ABCPreviousSample;
+    const double Speed=ABCPreviousSample>=0. && Dt>0. && Dt<=.1?FVector::Dist2D(Display,ABCPreviousDisplay)/Dt:-1.;
+    ABCPreviousSample=Now; ABCPreviousDisplay=Display;
+    const auto& S=P->GetABCSample();
+    // Read-only same-process ground truth; never fed into movement or C filtering.
+    auto* Authority=bObserver?nullptr:Cast<ALocalRubberbandMoverPawn>(ServerPawn(P));
+    const FVector ServerRoot=Authority?Authority->GetActorLocation():FVector::ZeroVector;
+    ABCSampleRows+=FString::Printf(TEXT("%.6f,%s,%d,%d,%d,%u,%.4f,%.6f,%d,%d,%d,%d,%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%d,%.4f,%d,%d\n"),
+        Now,bObserver?TEXT("observer"):TEXT("owner"),bObserver?-1:int32(P->IsABCWalkRequested()),int32(S.bHasWalkState),int32(S.bWalk),S.Sequence,S.IntentMagnitude,S.ServerStamp,
+        bObserver?-1:int32(P->IsAmrEnabled()),bObserver?-1:int32(P->GetAmrResult().Status),bObserver?-1:int32(bBurst),bObserver?int32(bABCObserverJitter):-1,
+        bObserver?P->GetABCObserverMode():-1,bObserver?int32(P->IsABCSampleFresh()):-1,bObserver?int32(P->IsABCObserverFilterApplied()):-1,bObserver?P->GetABCJitter()*1000.:-1.,bObserver?P->GetABCSmoothTime()*1000.:-1.,
+        Root.X,Root.Y,Native.X,Native.Y,Display.X,Display.Y,Speed,P->GetTxMaxSpeed(),int32(Authority!=nullptr),ServerRoot.X,ServerRoot.Y,
+        Authority?int32(Authority->GetAmrResult().Status):-1,Authority?Authority->GetAmrResult().RemainingCm:-1.,
+        Authority?int32(Authority->GetABCSample().bHasWalkState):-1,Authority?int32(Authority->GetABCSample().bWalk):-1);
+    ++ABCSampleCount;
+    if (ABCSampleCount==120000) UE_LOG(LogTemp,Warning,TEXT("[ABC] CSV sample limit reached"));
+}
+
 #else
 void ULocalRubberbandComparisonSubsystem::RegisterTxWorkerStartup() {}
 #endif
@@ -810,14 +929,22 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
     const double Now=FPlatformTime::Seconds();
     if (!bAutoSuite && bBurst && Now>=BurstEnd) { RestoreNetwork(); Schedule(Now); AmrWarmupUntil=Now+.65; UE_LOG(LogTemp,Display,TEXT("[AMR Demo] TX loss end")); }
     auto* PC=W->GetFirstPlayerController(); APawn* P=PC?PC->GetPawn():nullptr;
-    if (!PC || !PC->IsLocalController() || !P || !P->IsLocallyControlled() || P->GetLocalRole()!=ROLE_AutonomousProxy)
+    if (!PC || !PC->IsLocalController()) { RestoreNetwork(); RestoreABCObserverNetwork(); return; }
+    if (bABCDemo && ABCOwnerWorld.IsValid() && ABCOwnerWorld.Get()!=W)
+    {
+        if (!ABCObserverWorld.IsValid()) ABCObserverWorld=W;
+        if (ABCObserverWorld.Get()==W) TickABCObserver(PC,Now);
+        return; // observer deliberately becomes unpossessed after setup
+    }
+    if (!P || !P->IsLocallyControlled() || P->GetLocalRole()!=ROLE_AutonomousProxy)
     { RestoreNetwork(); return; }
+    if (bABCDemo && !ABCOwnerWorld.IsValid()) ABCOwnerWorld=W;
     auto* MP=Cast<ALocalRubberbandMoverPawn>(P);
     if (!bReady)
     {
         if (bSpawned && Now>=SpawnDeadline) { if (GEditor) GEditor->RequestEndPlayMap(); return; }
         if (!MP) { if (!bSpawned && Cast<ALocalRubberbandCharacter>(P)) SpawnMover(PC); return; }
-        if (!MP->IsComparisonReady() || !ServerPawn(MP)) return;
+        if (!MP->IsComparisonReady() || !ServerPawn(MP) || (bABCDemo && !MP->IsABCIntegration())) return;
         if (!bMappingsRestored)
         {
             if (auto* Input=InputSubsystem(PC))
@@ -836,6 +963,11 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
             Authority->SetAmrDemoEnabled(!bAutoSuite || AutoAmrEnabled());
         AmrWarmupUntil=Now+.65;
         Schedule(Now); bReady=true; bDemoClaimed=true;
+        if (bABCDemo)
+        {
+            ABCSamplePath=FPaths::Combine(ABCSessionDir,TEXT("owner.csv"));
+            UE_LOG(LogTemp,Display,TEXT("[ABC] OWNER: %s | Shift walk, F/G TX, M B on/off"),*W->GetName());
+        }
     }
     if (!MP || DemoPawn.Get()!=MP) { RestoreNetwork(); bFailed=true; bReady=false; if (GEditor) GEditor->RequestEndPlayMap(); return; }
     if (bAutoSuite)
@@ -862,7 +994,7 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
         Authority->SetAmrDemoEnabled(!Authority->IsAmrEnabled());
         AmrWarmupUntil=Now+.65; Schedule(Now); LastBurstDuration=0.;
     }
-    const bool bCanInject=bIdle && !bFailed && Driver && Now>=AmrWarmupUntil &&
+    const bool bCanInject=bIdle && (!bABCDemo || bABCObserverClaimed) && !bFailed && Driver && Now>=AmrWarmupUntil &&
         Authority->IsAmrEnabled()==MP->IsAmrEnabled() && MP->GetAmrResult().Generation==Authority->GetAmrResult().Generation;
     const bool Moving=PC->IsInputKeyDown(EKeys::W)||PC->IsInputKeyDown(EKeys::A)||PC->IsInputKeyDown(EKeys::S)||PC->IsInputKeyDown(EKeys::D);
     if (bCanInject && ((bF&&!bPrevF)||(bG&&!bPrevG))) StartDemoBurst(Driver,Now,bF&&!bPrevF?1.2:.25);
@@ -886,6 +1018,15 @@ void ULocalRubberbandComparisonSubsystem::Tick(float DeltaTime)
             TEXT("TECHNICAL | actual positions | Red Root | Blue Native | POP = Display only"));
         if (Authority)
         {
+            if (bABCDemo)
+            {
+                const auto& Sample=MP->GetABCSample();
+                GEngine->AddOnScreenDebugMessage(912344,.25f,FColor::White,FString::Printf(
+                    TEXT("ABC OWNER | A packed input | Shift: %s | server echo: %s | seq %u | magnitude %.2f | observer %s"),
+                    MP->IsABCWalkRequested()?TEXT("WALK"):TEXT("RUN"),
+                    !Sample.bHasWalkState?TEXT("WAIT"):Sample.bWalk?TEXT("WALK"):TEXT("RUN"),Sample.Sequence,Sample.IntentMagnitude,
+                    bABCObserverClaimed?TEXT("ready"):TEXT("waiting")));
+            }
             const auto& Result=Authority->GetAmrResult();
             const bool bNoNewGap=LastBurstDuration>0. && Result.Generation==LastBurstGeneration && Result.GapEnd==LastBurstGap;
             FString AmrStatus=Authority->IsAmrEnabled()? (bNoNewGap?
@@ -918,7 +1059,14 @@ void ULocalRubberbandComparisonSubsystem::Initialize(FSubsystemCollectionBase& C
 void ULocalRubberbandComparisonSubsystem::Deinitialize()
 {
 #if WITH_EDITOR && DO_ENABLE_NET_TEST
-    RestoreNetwork(); FWorldDelegates::OnWorldPostActorTick.Remove(PostTickHandle);
+    RestoreNetwork(); RestoreABCObserverNetwork(); FWorldDelegates::OnWorldPostActorTick.Remove(PostTickHandle);
+    if (!ABCSamplePath.IsEmpty() && !ABCSampleRows.IsEmpty())
+    {
+        const FString Header=TEXT("wall_s,role,a_walk_requested,server_walk_valid,server_walk,server_seq,server_intent_magnitude,server_sample_stamp,amr_enabled,amr_status,tx_loss,observer_jitter_enabled,observer_mode,observer_sample_fresh,observer_filter_applied,jitter_ms,tau_ms,root_x,root_y,native_x,native_y,display_x,display_y,display_speed_cm_s,max_speed_cm_s,authority_available,authority_root_x,authority_root_y,authority_amr_status,authority_remaining_cm,authority_walk_valid,authority_walk\n");
+        const bool bSaved=SaveTest(Header+ABCSampleRows,ABCSamplePath);
+        UE_LOG(LogTemp,Display,TEXT("[ABC] CSV saved=%d samples=%d path=%s"),int32(bSaved),ABCSampleCount,*ABCSamplePath);
+    }
+    ABCObserverCamera.Reset(); // world teardown owns the camera
     if (auto* Proxy=ServerVisualProxy.Get()) Proxy->DestroyComponent();
     ServerVisualProxy.Reset();
 #endif

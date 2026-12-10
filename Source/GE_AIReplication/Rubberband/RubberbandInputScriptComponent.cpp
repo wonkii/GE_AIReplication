@@ -1,5 +1,7 @@
 #include "RubberbandInputScriptComponent.h"
 #include "RubberbandRecordingSubsystem.h"
+#include "RubberbandResearchScope.h"
+#include "RubberbandCharacter.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -21,9 +23,10 @@ namespace
 
 	URubberbandInputScriptComponent* RbFindLocalScript(UWorld* World)
 	{
-		APlayerController* Controller = World ? World->GetFirstPlayerController() : nullptr;
+		if (!RubberbandResearchScope::IsC(World)) { return nullptr; }
+		APlayerController* Controller = World->GetFirstPlayerController();
 		APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
-		return Pawn ? Pawn->FindComponentByClass<URubberbandInputScriptComponent>() : nullptr;
+		return Pawn && Pawn->IsA<ARubberbandCharacter>() ? Pawn->FindComponentByClass<URubberbandInputScriptComponent>() : nullptr;
 	}
 
 	FAutoConsoleCommandWithWorldAndArgs RbStartCommand(TEXT("rb.Script.Start"),
@@ -32,6 +35,7 @@ namespace
 		{
 			URubberbandInputScriptComponent* Script = RbFindLocalScript(World);
 			if (!Script) { UE_LOG(LogRubberbandScript, Warning, TEXT("rb.Script.Start: no local character with InputScript in %s"), *GetNameSafe(World)); return; }
+			if (RubberbandResearchScope::IsBatchActive()) { UE_LOG(LogRubberbandScript, Warning, TEXT("Use rb.Batch.Stop first")); return; }
 			Script->StartScript(Args.Num() > 0 ? FCString::Atoi(*Args[0]) : 0);
 		}));
 
@@ -49,7 +53,8 @@ namespace
 		{
 			URubberbandInputScriptComponent* Script = RbFindLocalScript(World);
 			if (!Script || !World) { UE_LOG(LogRubberbandScript, Warning, TEXT("rb.Run: run it in the window of the character that should move")); return; }
-			if (Script->IsRunning()) { UE_LOG(LogRubberbandScript, Warning, TEXT("rb.Run: script already running")); return; }
+			const auto* Record = IConsoleManager::Get().FindConsoleVariable(TEXT("rb.Record"));
+			if (RubberbandResearchScope::IsBatchActive() || Script->IsRunning() || (Record && Record->GetInt() != 0)) { UE_LOG(LogRubberbandScript, Warning, TEXT("rb.Run: script/recording already running")); return; }
 			const FString Condition = Args.Num() > 0 ? Args[0] : FString(TEXT("Unlabeled"));
 			const int32 Loops = Args.Num() > 1 ? FCString::Atoi(*Args[1]) : 0;
 			const int32 Mode = Args.Num() > 2 ? FCString::Atoi(*Args[2]) : -1;
@@ -81,6 +86,7 @@ namespace
 		TEXT("Stop the scripted movement on this window's local character."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
 		{
+			if (RubberbandResearchScope::IsBatchActive()) { UE_LOG(LogRubberbandScript, Warning, TEXT("Use rb.Batch.Stop")); return; }
 			if (URubberbandInputScriptComponent* Script = RbFindLocalScript(World)) { Script->StopScript(TEXT("Command")); }
 		}));
 }
@@ -127,7 +133,7 @@ void URubberbandInputScriptComponent::BeginPlay()
 bool URubberbandInputScriptComponent::StartScript(int32 LoopCount)
 {
 	const APawn* Pawn = Cast<APawn>(GetOwner());
-	if (!Pawn || !Pawn->IsLocallyControlled())
+	if (bRunning || !RubberbandResearchScope::IsC(GetWorld()) || !Pawn || !Pawn->IsLocallyControlled())
 	{
 		UE_LOG(LogRubberbandScript, Warning, TEXT("InputScript can only run on the locally controlled character (%s)"), *GetNameSafe(GetOwner()));
 		return false;
