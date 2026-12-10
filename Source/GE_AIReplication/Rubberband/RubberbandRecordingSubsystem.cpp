@@ -3,8 +3,14 @@
 #include "RubberbandInputScriptComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformMisc.h"
+#include "Camera/CameraActor.h"
+#include "DrawDebugHelpers.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/PoseableMeshComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "Blueprint/WidgetLayoutLibrary.h"
 #include "Engine/Engine.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
@@ -44,6 +50,22 @@ namespace
 	TAutoConsoleVariable<float> CVarRbBufGain(TEXT("rb.Buf.Gain"), -1.f, TEXT("Buffer (mode 4): adaptive delay per second of jitter (<0 keeps)."));
 	TAutoConsoleVariable<float> CVarRbBufBase(TEXT("rb.Buf.Base"), -1.f, TEXT("Buffer (mode 4): adaptive base delay, s (<0 keeps)."));
 	TAutoConsoleVariable<int32> CVarRbAutoScript(TEXT("rb.AutoScript"), 0, TEXT("Moving client: >0 starts the input script with this many loops once recording runs with 2+ players."));
+	TAutoConsoleVariable<float> CVarRbMoveSpeed(TEXT("rb.MoveSpeed"), -1.f, TEXT("MaxWalkSpeed for every character in this process, cm/s (<=0 restores the original)."));
+	TAutoConsoleVariable<float> CVarRbHitchMs(TEXT("rb.Hitch.Ms"), 0.f, TEXT("Viewer client: CPU spike length, ms (0 = off)."));
+	TAutoConsoleVariable<float> CVarRbHitchProb(TEXT("rb.Hitch.Prob"), 0.f, TEXT("Viewer client: chance per frame of a CPU spike (0..1)."));
+	TAutoConsoleVariable<int32> CVarRbGhostDraw(TEXT("rb.Ghost.Draw"), 0, TEXT("Viewer: 1 = hitbox capsule (green) and default-Exp ghost capsule (red); 2 = video overlay (see-through ghost body, afterimages, pops, speeds)."));
+	TAutoConsoleVariable<int32> CVarRbViewCam(TEXT("rb.ViewCam"), 0, TEXT("Viewer: 1 = smooth follow camera on the moving remote player, 2 = side camera (perpendicular to the walk), 3 = fixed-direction camera that only slides along (never turns)."));
+	TAutoConsoleVariable<float> CVarRbViewTrail(TEXT("rb.View.Trail"), 0.5f, TEXT("Video overlay: seconds the per-frame afterimage dots stay."));
+	TAutoConsoleVariable<int32> CVarRbViewGap(TEXT("rb.View.Gap"), 0, TEXT("Video overlay: 1 = line from the mesh to the hitbox with its length (the cost of smoothing)."));
+	TAutoConsoleVariable<float> CVarRbGhostSide(TEXT("rb.Ghost.Side"), 0.f, TEXT("Video overlay: 0 = ghost on top of the real mesh; > 0 = ghost walks beside it, this many cm to the side (parallel comparison)."));
+	TAutoConsoleVariable<float> CVarRbViewYaw(TEXT("rb.View.Yaw"), 90.f, TEXT("rb.ViewCam 3: fixed look direction (deg). 90 = looking along +Y, so the script's forward run (+X) crosses the screen."));
+	TAutoConsoleVariable<float> CVarRbViewPitch(TEXT("rb.View.Pitch"), -45.f, TEXT("rb.ViewCam 3: camera pitch (deg, negative = looking down)."));
+	TAutoConsoleVariable<float> CVarRbViewDist(TEXT("rb.View.Dist"), 750.f, TEXT("rb.ViewCam 3: camera distance (cm)."));
+	TAutoConsoleVariable<float> CVarRbViewFollow(TEXT("rb.View.Follow"), 0.25f, TEXT("rb.ViewCam 3: follow low-pass time (s). Larger = calmer camera, the character drifts more in the frame."));
+	TAutoConsoleVariable<float> CVarRbViewOpacity(TEXT("rb.View.GhostOpacity"), 0.35f, TEXT("Video overlay: opacity of the see-through ghost body (needs /Game/YHJ/Rubberband/M_RbGhost)."));
+	/** Translucent unlit material with Color / Opacity parameters, made by Scripts/CreateRubberbandGhostMaterial.py. */
+	const TCHAR* RbGhostMaterialPath = TEXT("/Game/YHJ/Rubberband/M_RbGhost.M_RbGhost");
+	TAutoConsoleVariable<int32> CVarRbViewLabel(TEXT("rb.ViewLabel"), 0, TEXT("Viewer: on-screen smoothing variant, condition and jitter."));
 	TAutoConsoleVariable<int32> CVarRbAutoQuit(TEXT("rb.AutoQuit"), 0, TEXT("1 = exit when the auto script is done (moving client) or when a peer leaves (server, viewer)."));
 	bool GRbWasNetworked = false; // this process has been in a networked world (a standalone world after it = disconnected)
 	TAutoConsoleVariable<float> CVarRbSmoothTime(TEXT("rb.Smooth.LocationTime"), -1.f, TEXT("Simulated proxy NetworkSimulatedSmoothLocationTime on clients; <= 0 keeps the asset value."));
@@ -155,6 +177,7 @@ void URubberbandRecordingSubsystem::Tick(float DeltaTime)
 	if (!GetWorld()) { return; }
 	ApplySmoothingOverrides();
 	TickAutomation();
+	TickPresentation(DeltaTime);
 	if (bQuitRequested) { return; }
 
 	const bool bWanted = CVarRbRecord.GetValueOnGameThread() != 0;
@@ -170,6 +193,303 @@ void URubberbandRecordingSubsystem::Tick(float DeltaTime)
 	const double Now = FPlatformTime::Seconds();
 	if (Now - FlushTime >= 1.0) { Files.Flush(); FlushTime = Now; }
 	if (!Files.IsHealthy()) { StopRecording(TEXT("WriteFailed")); }
+}
+
+ACharacter* URubberbandRecordingSubsystem::FindWatchedProxy()
+{
+	if (ACharacter* Cached = WatchedProxy.Get()) { return Cached; }
+	for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
+	{
+		// The remote player that moves (the scripted Client B); the idle one never qualifies.
+		if (It->GetLocalRole() == ROLE_SimulatedProxy && It->GetVelocity().Size2D() > 50.f) { WatchedProxy = *It; return *It; }
+	}
+	return nullptr;
+}
+
+void URubberbandRecordingSubsystem::TickPresentation(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (!World) { return; }
+	const float MoveSpeed = CVarRbMoveSpeed.GetValueOnGameThread();
+	for (TActorIterator<ACharacter> It(World); It; ++It)
+	{
+		UCharacterMovementComponent* Movement = It->GetCharacterMovement();
+		if (!Movement) { continue; }
+		if (MoveSpeed > 0.f)
+		{
+			if (!OriginalSpeeds.Contains(Movement)) { OriginalSpeeds.Add(Movement, Movement->MaxWalkSpeed); }
+			Movement->MaxWalkSpeed = MoveSpeed;
+		}
+		else if (const float* Original = OriginalSpeeds.Find(Movement))
+		{
+			Movement->MaxWalkSpeed = *Original;
+			OriginalSpeeds.Remove(Movement);
+		}
+	}
+	if (IsServer()) { return; }
+	ACharacter* Watched = FindWatchedProxy();
+	if (!Watched) { return; }
+
+	const float HitchMs = CVarRbHitchMs.GetValueOnGameThread();
+	if (HitchMs > 0.f && FMath::FRand() < CVarRbHitchProb.GetValueOnGameThread())
+	{
+		const double End = FPlatformTime::Seconds() + HitchMs / 1000.0;
+		while (FPlatformTime::Seconds() < End) { FPlatformProcess::YieldThread(); }
+	}
+
+	const URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(Watched->GetCharacterMovement());
+#if ENABLE_DRAW_DEBUG
+	if (CVarRbGhostDraw.GetValueOnGameThread() == 1 && Rubber)
+	{
+		const UCapsuleComponent* Capsule = Watched->GetCapsuleComponent();
+		const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight(), Radius = Capsule->GetScaledCapsuleRadius();
+		DrawDebugCapsule(World, Watched->GetActorLocation(), HalfHeight, Radius, FQuat::Identity, FColor::Green, false, -1.f, 0, 1.f);
+		FVector Ghost;
+		if (Rubber->GetGhostLocation(Ghost)) { DrawDebugCapsule(World, Ghost, HalfHeight, Radius, FQuat::Identity, FColor::Red, false, -1.f, 0, 2.f); }
+	}
+#endif
+	if (CVarRbGhostDraw.GetValueOnGameThread() >= 2 && Rubber) { DrawVideoOverlay(*Watched, *Rubber, DeltaTime); }
+	else if (AActor* Ghost = GhostActor.Get()) { Ghost->SetActorHiddenInGame(true); }
+	if (CVarRbViewLabel.GetValueOnGameThread() != 0 && GEngine && Rubber)
+	{
+		const uint64 Key = 0x5242000000ull + (static_cast<uint64>(reinterpret_cast<UPTRINT>(World)) & 0xFFFFFF);
+		GEngine->AddOnScreenDebugMessage(Key, 0.2f, FColor::White, FString::Printf(
+			TEXT("[%s] %s | %s | jitter %.0f ms | smoothing %.2f s%s"), *ClientId(), *RbVariant(*Rubber),
+			*CVarRbCondition.GetValueOnGameThread(), Rubber->GetJitter() * 1000.f, RbEffectiveSmoothTime(*Rubber),
+			CVarRbGhostDraw.GetValueOnGameThread() == 1 ? TEXT("   (green = hitbox, red = default Exp 0.06 s)") : TEXT("")));
+	}
+	if (CVarRbViewCam.GetValueOnGameThread() != 0)
+	{
+		APlayerController* Controller = World->GetFirstPlayerController();
+		if (!Controller) { return; }
+		const FVector Target = Watched->GetActorLocation();
+		if (!ViewCamera.IsValid())
+		{
+			FActorSpawnParameters Params;
+			Params.ObjectFlags |= RF_Transient;
+			ViewCamera = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), Target, FRotator::ZeroRotator, Params);
+			CamFocus = Target;
+		}
+		if (ACameraActor* Camera = ViewCamera.Get())
+		{
+			// Follow a low-pass of the capsule, so the camera itself never pops and the mesh's motion shows.
+			const int32 CamMode = CVarRbViewCam.GetValueOnGameThread();
+			const float FollowTime = CamMode == 3 ? FMath::Max(0.05f, CVarRbViewFollow.GetValueOnGameThread()) : 0.5f;
+			CamFocus += (Target - CamFocus) * (1.f - FMath::Exp(-DeltaTime / FollowTime));
+			if (CamMode == 3)
+			{
+				// Fixed direction: the camera never rotates, it only slides after the character. In parallel mode the
+				// ghost is drawn farther away along the look direction, so it walks on a lane above the real one.
+				const FRotator Look(CVarRbViewPitch.GetValueOnGameThread(), CVarRbViewYaw.GetValueOnGameThread(), 0.f);
+				const float Lane = CVarRbGhostDraw.GetValueOnGameThread() >= 2 ? FMath::Max(0.f, CVarRbGhostSide.GetValueOnGameThread()) : 0.f;
+				const FVector Focus = CamFocus + FixedLaneDir() * Lane * 0.5f;
+				Camera->SetActorLocationAndRotation(Focus - Look.Vector() * CVarRbViewDist.GetValueOnGameThread(), Look);
+				if (Controller->GetViewTarget() != Camera) { Controller->SetViewTarget(Camera); }
+				return;
+			}
+			FVector Eye = CamFocus + FVector(-650.f, -350.f, 420.f);
+			if (CVarRbViewCam.GetValueOnGameThread() == 2)
+			{
+				// Side view: the walking direction, low-passed over 1.5 s so turns do not swing the camera around
+				// (the video overlay updates the heading itself when it is on).
+				if (CVarRbGhostDraw.GetValueOnGameThread() < 2) { UpdateViewHeading(*Watched, DeltaTime); }
+				const FVector Side = FVector::CrossProduct(FVector::UpVector, CamHeading).GetSafeNormal();
+				const float Lane = CVarRbGhostDraw.GetValueOnGameThread() >= 2 ? FMath::Max(0.f, CVarRbGhostSide.GetValueOnGameThread()) : 0.f;
+				if (Lane > 0.f)
+				{
+					// Parallel: look between the two lanes from higher up, so the far lane (ghost) sits above the near one.
+					const FVector Focus = CamFocus + Side * Lane * 0.5f;
+					Eye = Focus - Side * (430.f + Lane * 0.5f) + FVector(0.f, 0.f, 330.f);
+					Camera->SetActorLocationAndRotation(Eye, (Focus - Eye).Rotation());
+					if (Controller->GetViewTarget() != Camera) { Controller->SetViewTarget(Camera); }
+					return;
+				}
+				Eye = CamFocus - Side * 380.f + FVector(0.f, 0.f, 110.f);
+			}
+			Camera->SetActorLocationAndRotation(Eye, (CamFocus - Eye).Rotation());
+			if (Controller->GetViewTarget() != Camera) { Controller->SetViewTarget(Camera); }
+		}
+	}
+}
+
+FVector URubberbandRecordingSubsystem::FixedLaneDir()
+{
+	return FRotator(0.f, CVarRbViewYaw.GetValueOnGameThread(), 0.f).Vector();
+}
+
+void URubberbandRecordingSubsystem::UpdateViewHeading(const ACharacter& Watched, float DeltaTime)
+{
+	const FVector Walk = Watched.GetVelocity().GetSafeNormal2D();
+	if (Walk.IsNearlyZero()) { return; }
+	CamHeading = (CamHeading + (Walk - CamHeading) * (1.f - FMath::Exp(-DeltaTime / 1.5f))).GetSafeNormal2D();
+	if (CamHeading.IsNearlyZero()) { CamHeading = Walk; }
+}
+
+void URubberbandRecordingSubsystem::ResetViewCounters()
+{
+	MeshPopEvents = GhostPopEvents = MeshPopFrames = GhostPopFrames = 0;
+	bMeshInPop = bGhostInPop = false;
+	ViewFrames.Reset();
+	bHasPrev = false;
+}
+
+namespace
+{
+	FAutoConsoleCommandWithWorld RbViewResetCommand(TEXT("rb.View.Reset"), TEXT("Clear the pop counters of the video overlay (rb.Ghost.Draw 2)."),
+		FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld*)
+		{
+			for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			{
+				if (UWorld* World = Context.World())
+				{
+					if (URubberbandRecordingSubsystem* Recorder = World->GetSubsystem<URubberbandRecordingSubsystem>()) { Recorder->ResetViewCountersPublic(); }
+				}
+			}
+		}));
+}
+
+void URubberbandRecordingSubsystem::DrawVideoOverlay(ACharacter& Watched, const URubberbandMovementComponent& Rubber, float DeltaTime)
+{
+#if ENABLE_DRAW_DEBUG
+	UWorld* World = GetWorld();
+	USkeletalMeshComponent* Mesh = Watched.GetMesh();
+	FVector GhostRoot;
+	if (!World || !Mesh || !Rubber.GetGhostLocation(GhostRoot) || DeltaTime <= 0.f) { return; }
+	const double Now = World->GetTimeSeconds();
+	const FVector MeshRoot = RbVisualLocation(Watched);
+	const FVector Delta = GhostRoot - MeshRoot; // ghost body = real body moved by this
+	const UCapsuleComponent* Capsule = Watched.GetCapsuleComponent();
+	const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+	const FVector Feet(0.f, 0.f, -HalfHeight + 2.f), Head(0.f, 0.f, HalfHeight + 35.f);
+	const float Pop = 1.5f * Rubber.MaxWalkSpeed;
+	const FColor Red(236, 70, 71), Blue(37, 125, 224), Green(0, 138, 23);
+
+	// Video: no menus over the picture (the LAN lobby widget), checked once a second.
+	if (Now - LastWidgetSweep > 1.0) { LastWidgetSweep = Now; UWidgetLayoutLibrary::RemoveAllWidgets(World); }
+
+	// A step longer than this in one frame is a teleport (spawn, relevancy, beyond NetworkNoSmoothUpdateDistance),
+	// not smoothing: restart the afterimage instead of drawing a 3 m bar and counting it as a pop.
+	if (bHasPrev && (FVector::Dist2D(MeshRoot, PrevMesh) > 150.f || FVector::Dist2D(GhostRoot, PrevGhost) > 150.f))
+	{
+		bHasPrev = false; bMeshInPop = bGhostInPop = false; ViewFrames.Reset();
+	}
+
+	// Per-frame speeds on screen and pop events (consecutive frames over 1.5 x max speed = one event).
+	bool bMeshPop = false, bGhostPop = false;
+	if (bHasPrev)
+	{
+		const float MeshSpeed = FVector::Dist2D(MeshRoot, PrevMesh) / DeltaTime;
+		const float GhostSpeed = FVector::Dist2D(GhostRoot, PrevGhost) / DeltaTime;
+		bMeshPop = MeshSpeed > Pop; bGhostPop = GhostSpeed > Pop;
+		if (bMeshPop) { ++MeshPopFrames; MeshPopFlash = Now; if (!bMeshInPop) { ++MeshPopEvents; } }
+		if (bGhostPop) { ++GhostPopFrames; GhostPopFlash = Now; if (!bGhostInPop) { ++GhostPopEvents; } }
+		bMeshInPop = bMeshPop; bGhostInPop = bGhostPop;
+		// Shown numbers: fast attack so a pop is readable, slow release.
+		auto Show = [DeltaTime](float& Shown, float Speed) { Shown = Speed > Shown ? Speed : Shown + (Speed - Shown) * (1.f - FMath::Exp(-DeltaTime / 0.25f)); };
+		Show(MeshSpeedShown, MeshSpeed); Show(GhostSpeedShown, GhostSpeed);
+	}
+	PrevMesh = MeshRoot; PrevGhost = GhostRoot; bHasPrev = true;
+
+	// Parallel mode: everything of the ghost is drawn this far to the side (speeds above use the true positions).
+	UpdateViewHeading(Watched, DeltaTime);
+	const float Lane = FMath::Max(0.f, CVarRbGhostSide.GetValueOnGameThread());
+	// Fixed camera (rb.ViewCam 3): a fixed lane direction (away from the camera), so the lanes never swap or swing.
+	const FVector LaneDir = CVarRbViewCam.GetValueOnGameThread() == 3 ? FixedLaneDir() : FVector::CrossProduct(FVector::UpVector, CamHeading).GetSafeNormal();
+	const FVector Shift = Lane > 0.f ? LaneDir * Lane : FVector::ZeroVector;
+
+	// See-through ghost body: a poseable copy of the real mesh, moved by Delta. Falls back to a red skeleton.
+	if (!bGhostBodyTried)
+	{
+		bGhostBodyTried = true;
+		if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, RbGhostMaterialPath))
+		{
+			FActorSpawnParameters Params;
+			Params.ObjectFlags |= RF_Transient;
+			AActor* Actor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
+			UPoseableMeshComponent* Body = Actor ? NewObject<UPoseableMeshComponent>(Actor, TEXT("RbGhostBody")) : nullptr;
+			if (Body)
+			{
+				Actor->SetRootComponent(Body);
+				Body->SetSkinnedAssetAndUpdate(Mesh->GetSkinnedAsset());
+				Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Body->SetCastShadow(false);
+				Body->RegisterComponent();
+				UMaterialInstanceDynamic* Mat = UMaterialInstanceDynamic::Create(Base, Body);
+				Mat->SetVectorParameterValue(TEXT("Color"), FLinearColor(1.f, 0.12f, 0.12f));
+				Mat->SetScalarParameterValue(TEXT("Opacity"), CVarRbViewOpacity.GetValueOnGameThread());
+				for (int32 Slot = 0; Slot < Body->GetNumMaterials(); ++Slot) { Body->SetMaterial(Slot, Mat); }
+				GhostActor = Actor; GhostBody = Body;
+			}
+		}
+		else
+		{
+			UE_LOG(LogRubberbandRecorder, Warning, TEXT("rb.Ghost.Draw 2: %s not found, drawing the ghost as a red skeleton (run Scripts/CreateRubberbandGhostMaterial.py in the editor)"), RbGhostMaterialPath);
+		}
+	}
+	if (UPoseableMeshComponent* Body = GhostBody.Get())
+	{
+		GhostActor->SetActorHiddenInGame(false);
+		FTransform Transform = Mesh->GetComponentTransform();
+		Transform.AddToTranslation(Delta + Shift);
+		Body->SetWorldTransform(Transform);
+		Body->CopyPoseFromSkeletalComponent(Mesh);
+	}
+	else
+	{
+		for (int32 Bone = 1; Bone < Mesh->GetNumBones(); ++Bone)
+		{
+			const FName Parent = Mesh->GetParentBone(Mesh->GetBoneName(Bone));
+			if (Parent.IsNone()) { continue; }
+			DrawDebugLine(World, Mesh->GetBoneLocation(Parent) + Delta + Shift, Mesh->GetBoneLocation(Mesh->GetBoneName(Bone)) + Delta + Shift, Red, false, -1.f, SDPG_Foreground, 1.5f);
+		}
+	}
+
+	// Rings under the feet: blue = what this smoothing draws, red = the default.
+	DrawDebugCircle(World, MeshRoot + Feet, 38.f, 32, Blue, false, -1.f, SDPG_Foreground, 3.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+	DrawDebugCircle(World, GhostRoot + Shift + Feet, 44.f, 32, Red, false, -1.f, SDPG_Foreground, 2.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+
+	// Afterimage: one dot per frame; pop frames as thick segments, so a jump is a long bar and a smooth catch-up a row of dots.
+	const float Trail = FMath::Max(0.05f, CVarRbViewTrail.GetValueOnGameThread());
+	ViewFrames.Add({ Now, MeshRoot, GhostRoot, bMeshPop, bGhostPop });
+	ViewFrames.RemoveAll([Now, Trail](const FViewFrame& Frame) { return Now - Frame.Time > Trail; });
+	for (int32 Index = 0; Index < ViewFrames.Num(); ++Index)
+	{
+		const FViewFrame& Frame = ViewFrames[Index];
+		DrawDebugPoint(World, Frame.Mesh + Feet, 7.f, Blue, false, -1.f, SDPG_Foreground);
+		DrawDebugPoint(World, Frame.Ghost + Shift + Feet + FVector(0, 0, 3), 6.f, Red, false, -1.f, SDPG_Foreground);
+		if (Index > 0)
+		{
+			const FViewFrame& Prev = ViewFrames[Index - 1];
+			if (Frame.bMeshPop) { DrawDebugLine(World, Prev.Mesh + Feet, Frame.Mesh + Feet, Blue, false, -1.f, SDPG_Foreground, 6.f); }
+			if (Frame.bGhostPop) { DrawDebugLine(World, Prev.Ghost + Shift + Feet + FVector(0, 0, 3), Frame.Ghost + Shift + Feet + FVector(0, 0, 3), Red, false, -1.f, SDPG_Foreground, 6.f); }
+		}
+	}
+
+	// Speed above the heads (red ghost text a little higher), POP! for 0.4 s after a pop frame.
+	auto Label = [&](const FVector& Root, const FVector& Lift, const TCHAR* Name, float Speed, double Flash, const FColor& Color)
+	{
+		const bool bFlash = Flash >= 0.0 && Now - Flash < 0.4;
+		DrawDebugString(World, Root + Head + Lift, FString::Printf(TEXT("%s %4.0f cm/s%s"), Name, Speed, bFlash ? TEXT("  POP!") : TEXT("")),
+			nullptr, bFlash ? FColor::Yellow : Color, 0.f, true, 1.3f);
+	};
+	Label(MeshRoot, FVector::ZeroVector, *RbVariant(Rubber), MeshSpeedShown, MeshPopFlash, Blue);
+	Label(GhostRoot + Shift, Lane > 0.f ? FVector::ZeroVector : FVector(0, 0, 28), Lane > 0.f ? TEXT("default (drawn beside)") : TEXT("default"), GhostSpeedShown, GhostPopFlash, Red);
+
+	if (CVarRbViewGap.GetValueOnGameThread() != 0)
+	{
+		const FVector Hitbox = Watched.GetActorLocation();
+		DrawDebugLine(World, MeshRoot, Hitbox, Green, false, -1.f, SDPG_Foreground, 2.f);
+		DrawDebugString(World, (MeshRoot + Hitbox) * 0.5f + FVector(0, 0, 10), FString::Printf(TEXT("%.0f cm"), FVector::Dist2D(MeshRoot, Hitbox)), nullptr, Green, 0.f, true, 1.1f);
+	}
+
+	if (GEngine)
+	{
+		const uint64 Key = 0x5243000000ull + (static_cast<uint64>(reinterpret_cast<UPTRINT>(World)) & 0xFFFFFF);
+		GEngine->AddOnScreenDebugMessage(Key, 0.2f, FColor::White, FString::Printf(
+			TEXT("pops (frames over %.0f cm/s, one event per run of frames):   default (red ghost) %d events / %d frames     %s (blue) %d events / %d frames   [rb.View.Reset]"),
+			Pop, GhostPopEvents, GhostPopFrames, *RbVariant(Rubber), MeshPopEvents, MeshPopFrames));
+	}
+#endif
 }
 
 void URubberbandRecordingSubsystem::TickAutomation()
@@ -360,12 +680,14 @@ void URubberbandRecordingSubsystem::SampleCharacters(float DeltaTime)
 		}
 		const FCorrectionState* State = Corrections.Find(PlayerId);
 		const URubberbandMovementComponent* Rubber = Cast<URubberbandMovementComponent>(Movement);
+		FVector Ghost;
 		Files.Add(RoleTag + TEXT("_samples.csv"),
-			RbSampleHeader + TEXT(",CapsuleX,CapsuleY,CapsuleZ,VisualX,VisualY,VisualZ,VelX,VelY,VelZ,SmoothingMode,SmoothLocationTime,CorrectionCount,LastCorrectionDist,Variant,Jitter,RateLimited"),
+			RbSampleHeader + TEXT(",CapsuleX,CapsuleY,CapsuleZ,VisualX,VisualY,VisualZ,VelX,VelY,VelZ,SmoothingMode,SmoothLocationTime,CorrectionCount,LastCorrectionDist,Variant,Jitter,RateLimited,GhostX,GhostY,GhostZ"),
 			Common + TEXT(",") + RbVec(Character.GetActorLocation()) + TEXT(",") + RbVec(RbVisualLocation(Character)) + TEXT(",") + RbVec(Movement->Velocity)
 			+ FString::Printf(TEXT(",%d,%.4f,%d,%.4f,%s,%.5f,%d"), static_cast<int32>(Movement->NetworkSmoothingMode), RbEffectiveSmoothTime(*Movement),
 				State ? State->Count : 0, State ? State->LastDistance : 0.f, *RbVariant(*Movement),
-				Rubber ? Rubber->GetJitter() : -1.f, Rubber && Rubber->WasRateLimited() ? 1 : 0));
+				Rubber ? Rubber->GetJitter() : -1.f, Rubber && Rubber->WasRateLimited() ? 1 : 0)
+			+ (Rubber && Rubber->GetGhostLocation(Ghost) ? TEXT(",") + RbVec(Ghost) : FString(TEXT(",,,"))));
 	}
 }
 

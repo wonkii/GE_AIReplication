@@ -25,6 +25,9 @@ namespace RubberbandBatchDetail
 		FString SmoothTime; // empty = batch default
 		float AdaGain = -1.f, AdaMaxTime = -1.f; // M2 tuning, < 0 = class default
 		float BufDelay = -1.f; bool bBufAdaptive = false; // M4 (mode 4), < 0 = class default
+		float MoveSpeed = -1.f, HitchMs = 0.f, HitchProb = 0.f; // rb.Plan groups S / H
+		// W conditions: the lag drifts smoothly between LagMin and LagMax (no per-packet shuffle), see WanderLagMs.
+		bool bWander = false; int32 WanderSpreadMs = 0; float WanderPeriod = 4.f;
 		FString Prefix; // rb.Plan: "r1J_" (repeat + group) keeps RunIds unique
 	};
 
@@ -40,7 +43,8 @@ namespace RubberbandBatchDetail
 		EPhase Phase = EPhase::Apply;
 		bool bScriptStarted = false;
 		double PhaseStart = 0;
-		FTimerHandle Timer;
+		double WanderStart = 0; // real time the current W job started drifting
+		FTimerHandle Timer, WanderTimer;
 	};
 	TUniquePtr<FBatchState> Batch;
 
@@ -102,13 +106,32 @@ namespace RubberbandBatchDetail
 		if (IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name)) { Variable->Set(*Value, ECVF_SetByConsole); }
 	}
 
-	/** N0 | L<ms> | J<min>-<max>, optional -P<loss%> suffix (e.g. L200-P3, J100-300-P3). */
+	/** N0 | L<ms> | J<min>-<max> | W<min>-<max>[-S<ms>][-T<s>], optional -P<loss%> suffix (e.g. L200-P3, J100-300-P3, W100-300-S10).
+	 *  J: every packet gets an independent random lag in [min, max] (harsh: packets overtake each other).
+	 *  W: the lag itself drifts smoothly between min and max with a period of about T s (default 4), like a real
+	 *     route whose queueing delay rises and falls. S adds a small per-packet spread (+-S/2 ms) on top. */
 	bool ParseCondition(const FString& Name, FBatchJob& Job)
 	{
 		Job.Condition = Name;
 		FString Body = Name, LossText;
 		if (Name.Split(TEXT("-P"), &Body, &LossText, ESearchCase::IgnoreCase, ESearchDir::FromEnd)) { Job.Loss = FCString::Atoi(*LossText); }
 		if (Body.StartsWith(TEXT("N"))) { return true; }
+		if (Body.StartsWith(TEXT("W")))
+		{
+			TArray<FString> Parts;
+			Body.Mid(1).ParseIntoArray(Parts, TEXT("-"), true);
+			if (Parts.Num() < 2 || !FChar::IsDigit(Parts[0][0]) || !FChar::IsDigit(Parts[1][0])) { return false; }
+			Job.bWander = true;
+			Job.LagMin = FCString::Atoi(*Parts[0]); Job.LagMax = FCString::Atoi(*Parts[1]);
+			for (int32 Index = 2; Index < Parts.Num(); ++Index)
+			{
+				const FString Part = Parts[Index].ToUpper();
+				if (Part.StartsWith(TEXT("S"))) { Job.WanderSpreadMs = FMath::Max(0, FCString::Atoi(*Part.Mid(1))); }
+				else if (Part.StartsWith(TEXT("T"))) { Job.WanderPeriod = FCString::Atof(*Part.Mid(1)); }
+				else { return false; }
+			}
+			return Job.LagMax >= Job.LagMin && Job.WanderPeriod >= 0.5f;
+		}
 		if (Body.StartsWith(TEXT("L"))) { Job.LagMin = Job.LagMax = FCString::Atoi(*Body.Mid(1)); return Job.LagMax > 0; }
 		FString Min, Max;
 		if (Body.StartsWith(TEXT("J")) && Body.Mid(1).Split(TEXT("-"), &Min, &Max))
@@ -118,8 +141,20 @@ namespace RubberbandBatchDetail
 		return false;
 	}
 
-	/** Incoming lag/loss on every other client world (the viewers); the moving client and the server stay clean. */
-	int32 ApplyEmulation(const UWorld* MovingWorld, const FBatchJob& Job)
+	/** Smooth lag curve for W jobs: three sines (periods T, 0.37 T, 0.13 T, fixed phases) so every mode sees the
+	 *  same lag trajectory. Peak slope is about 2.2 * 2 pi * amplitude / T: 0.34 s/s for W100-300 at T = 4 s, i.e.
+	 *  about 5 ms between two packets 16 ms apart, so packets keep their order. Below T ~ 1.5 s they start to overtake. */
+	float WanderLagMs(const FBatchJob& Job, double Seconds)
+	{
+		const double Mid = 0.5 * (Job.LagMin + Job.LagMax), Amp = 0.5 * (Job.LagMax - Job.LagMin);
+		const double W = 2.0 * UE_DOUBLE_PI * Seconds / FMath::Max(0.5f, Job.WanderPeriod);
+		const double Shape = 0.6 * FMath::Sin(W + 0.3) + 0.3 * FMath::Sin(W / 0.37 + 1.7) + 0.1 * FMath::Sin(W / 0.13 + 4.1);
+		return static_cast<float>(Mid + Amp * Shape);
+	}
+
+	/** Incoming lag/loss on every other client world (the viewers); the moving client and the server stay clean.
+	 *  LagOverrideMs >= 0 replaces the job's range by one value (+- the W spread). */
+	int32 ApplyEmulation(const UWorld* MovingWorld, const FBatchJob& Job, float LagOverrideMs = -1.f)
 	{
 		int32 Applied = 0;
 #if DO_ENABLE_NET_TEST
@@ -128,8 +163,17 @@ namespace RubberbandBatchDetail
 			UWorld* Viewer = Context.World();
 			if (!Viewer || Viewer == MovingWorld || Viewer->GetNetMode() != NM_Client || !Viewer->GetNetDriver()) { continue; }
 			FPacketSimulationSettings Settings;
-			Settings.PktIncomingLagMin = Job.LagMin;
-			Settings.PktIncomingLagMax = Job.LagMax;
+			if (LagOverrideMs >= 0.f)
+			{
+				const int32 Lag = FMath::RoundToInt(LagOverrideMs);
+				Settings.PktIncomingLagMin = FMath::Max(0, Lag - Job.WanderSpreadMs / 2);
+				Settings.PktIncomingLagMax = Lag + Job.WanderSpreadMs / 2;
+			}
+			else
+			{
+				Settings.PktIncomingLagMin = Job.LagMin;
+				Settings.PktIncomingLagMax = Job.LagMax;
+			}
 			Settings.PktIncomingLoss = Job.Loss;
 			Viewer->GetNetDriver()->SetPacketSimulationSettings(Settings);
 			++Applied;
@@ -144,15 +188,27 @@ namespace RubberbandBatchDetail
 		if (UWorld* World = Batch->World.Get())
 		{
 			World->GetTimerManager().ClearTimer(Batch->Timer);
+			World->GetTimerManager().ClearTimer(Batch->WanderTimer);
 			ApplyEmulation(World, FBatchJob());
 		}
 		if (URubberbandInputScriptComponent* Script = Batch->Script.Get()) { Script->StopScript(TEXT("BatchEnd")); }
 		SetVariable(TEXT("rb.Record"), TEXT("0"));
 		SetVariable(TEXT("rb.Ada.Gain"), FString::SanitizeFloat(GetDefault<URubberbandMovementComponent>()->JitterGain));
 		SetVariable(TEXT("rb.Ada.MaxTime"), FString::SanitizeFloat(GetDefault<URubberbandMovementComponent>()->MaxSmoothTime));
+		SetVariable(TEXT("rb.MoveSpeed"), TEXT("-1"));
+		SetVariable(TEXT("rb.Hitch.Ms"), TEXT("0"));
 		UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch %s: %s (%d/%d runs). Analyse: python Scripts/Analysis/rubberband_metrics.py Saved/Experiments/Rubberband --batch %s, then python Scripts/Analysis/rubberband_sweep_plot.py <metrics output folder>"),
 			*Batch->BatchId, *Reason, Batch->Index, Batch->Jobs.Num(), *Batch->BatchId);
 		Batch.Reset();
+	}
+
+	/** Every ~16 ms while a W job is active: move the viewers' lag along the curve. Small steps keep packet order. */
+	void WanderStep()
+	{
+		UWorld* World = Batch ? Batch->World.Get() : nullptr;
+		if (!World || !Batch->Jobs.IsValidIndex(Batch->Index) || !Batch->Jobs[Batch->Index].bWander) { return; }
+		const FBatchJob& Job = Batch->Jobs[Batch->Index];
+		ApplyEmulation(World, Job, WanderLagMs(Job, World->GetRealTimeSeconds() - Batch->WanderStart));
 	}
 
 	void BatchStep()
@@ -170,7 +226,13 @@ namespace RubberbandBatchDetail
 		{
 			if (Batch->Index >= Batch->Jobs.Num()) { Finish(TEXT("Completed")); return; }
 			const FBatchJob& Job = Batch->Jobs[Batch->Index];
-			const int32 Viewers = ApplyEmulation(World, Job);
+			World->GetTimerManager().ClearTimer(Batch->WanderTimer);
+			Batch->WanderStart = Now;
+			const int32 Viewers = Job.bWander ? ApplyEmulation(World, Job, WanderLagMs(Job, 0.0)) : ApplyEmulation(World, Job);
+			if (Job.bWander && Viewers > 0)
+			{
+				World->GetTimerManager().SetTimer(Batch->WanderTimer, FTimerDelegate::CreateStatic(&WanderStep), 0.016f, true);
+			}
 			SetVariable(TEXT("rb.Smooth.Mode"), FString::FromInt(Job.Mode));
 			SetVariable(TEXT("rb.Smooth.LocationTime"), Job.SmoothTime.IsEmpty() ? Batch->SmoothTime : Job.SmoothTime);
 			SetVariable(TEXT("rb.Ada.UseTime"), Job.bUseTime ? TEXT("1") : TEXT("0"));
@@ -180,8 +242,12 @@ namespace RubberbandBatchDetail
 			SetVariable(TEXT("rb.Ada.MaxTime"), FString::SanitizeFloat(EffectiveMaxTime(Job)));
 			SetVariable(TEXT("rb.Buf.Adaptive"), Job.bBufAdaptive ? TEXT("1") : TEXT("0"));
 			SetVariable(TEXT("rb.Buf.Delay"), FString::SanitizeFloat(EffectiveBufDelay(Job)));
-			UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch [%d/%d] %s%s %s: incoming lag %d-%d ms loss %d%% on %d viewer(s)"),
-				Batch->Index + 1, Batch->Jobs.Num(), *Job.Prefix, *Job.Condition, *VariantName(Job, Batch->SmoothTime), Job.LagMin, Job.LagMax, Job.Loss, Viewers);
+			SetVariable(TEXT("rb.MoveSpeed"), FString::SanitizeFloat(Job.MoveSpeed));
+			SetVariable(TEXT("rb.Hitch.Ms"), FString::SanitizeFloat(Job.HitchMs));
+			SetVariable(TEXT("rb.Hitch.Prob"), FString::SanitizeFloat(Job.HitchProb));
+			UE_LOG(LogRubberbandBatch, Display, TEXT("rb.Batch [%d/%d] %s%s %s: incoming lag %d-%d ms%s loss %d%% on %d viewer(s)"),
+				Batch->Index + 1, Batch->Jobs.Num(), *Job.Prefix, *Job.Condition, *VariantName(Job, Batch->SmoothTime), Job.LagMin, Job.LagMax,
+				Job.bWander ? *FString::Printf(TEXT(" (drifting, period %.1f s, spread %d ms)"), Job.WanderPeriod, Job.WanderSpreadMs) : TEXT(""), Job.Loss, Viewers);
 			if (Viewers == 0) { Finish(TEXT("No other client window (use Play As Client, 2 players, single process)")); return; }
 			Enter(EPhase::Arm);
 			return;
@@ -239,7 +305,7 @@ namespace RubberbandBatchDetail
 		for (const FString& Name : Conditions)
 		{
 			FBatchJob Parsed;
-			if (!ParseCondition(Name, Parsed)) { UE_LOG(LogRubberbandBatch, Warning, TEXT("rb.Batch: unknown condition '%s' (N0, L200, J100-300, L200-P3)"), *Name); return false; }
+			if (!ParseCondition(Name, Parsed)) { UE_LOG(LogRubberbandBatch, Warning, TEXT("rb.Batch: unknown condition '%s' (N0, L200, J100-300, W100-300, W100-300-S10-T2, L200-P3)"), *Name); return false; }
 			for (const FString& Mode : Modes)
 			{
 				FBatchJob Job = Parsed;
@@ -284,18 +350,26 @@ namespace RubberbandBatchDetail
 	 *  T: fixed smoothing time vs Ada-T (pop vs reaction trade-off). A: Ada-T tuning (default 3t is in T).
 	 *  B: interpolation buffer (M4, the standard remedy) vs Exp and Ada-T g12 in the same session.
 	 *  K: gain derived from the pop model (k = 7.6 keeps 99 % of corrections below the pop line), with and without a 0.30 s cap. */
-	struct FPlanGroup { const TCHAR* Key; const TCHAR* Conditions; const TCHAR* Modes; };
+	struct FPlanGroup { const TCHAR* Key; const TCHAR* Conditions; const TCHAR* Modes; float MoveSpeed = -1.f; float HitchMs = 0.f; float HitchProb = 0.f; };
 	const FPlanGroup PlanGroups[] = {
 		{ TEXT("J"), TEXT("L200,J190-210,J175-225,J150-250,J125-275,J100-300,J50-350"), TEXT("2,3t") },
 		{ TEXT("T"), TEXT("N0,J50-150,J100-300"), TEXT("2,2@0.10,2@0.15,2@0.25,2@0.40,3t") },
 		{ TEXT("A"), TEXT("N0,J100-300"), TEXT("3t:m0.40,3t:g12,3t:m0.40:g12") },
 		{ TEXT("B"), TEXT("N0,J50-150,J100-300"), TEXT("2,3t:g12,4@0.05,4@0.10,4@0.15,4a") },
 		{ TEXT("K"), TEXT("N0,J150-250,J100-300,J50-350"), TEXT("3t:g7.6,3t:g7.6:m0.30") },
+		// L: heavy loss. S: running speed 800 cm/s (analyse with --group S --vmax 800). H: 30 ms CPU spikes on the viewer, 1 % of frames.
+		{ TEXT("L"), TEXT("L200-P10,L200-P20,J100-300-P10,J100-300-P20"), TEXT("2,3t:g7.6") },
+		{ TEXT("S"), TEXT("N0,J50-150,J100-300"), TEXT("2,3t:g7.6"), 800.f },
+		{ TEXT("H"), TEXT("N0,J100-300"), TEXT("2,3t:g7.6"), -1.f, 30.f, 0.01f },
+		// C: trade-off curve. Fixed smoothing time 0.06..0.25 s vs Ada-T g7.6, under the harsh J and the realistic W jitter.
+		// R: realistic jitter variants (small per-packet spread, faster drift). PIE only: W is driven every frame by rb.Plan.
+		{ TEXT("C"), TEXT("N0,J50-150,J100-300,W100-300"), TEXT("2,2@0.10,2@0.15,2@0.20,2@0.25,3t:g7.6") },
+		{ TEXT("R"), TEXT("W100-300-S10,W100-300-T2,W50-350"), TEXT("2,3t:g7.6") },
 	};
 
 	FAutoConsoleCommandWithWorldAndArgs PlanCommand(TEXT("rb.Plan"),
 		TEXT("B sweep experiments as one queue, repeat-major (every group once, then again), typed in the moving client's window.\n")
-		TEXT("rb.Plan [Repeats=3] [Groups=J,T,A] [Loops=3]   (also B: buffer M4, K: model-derived gain)\n")
+		TEXT("rb.Plan [Repeats=3] [Groups=J,T,A] [Loops=3]   (also B: buffer M4, K: model-derived gain, L: loss, S: run speed, H: CPU spikes, C: trade-off curve, R: realistic drifting jitter)\n")
 		TEXT("J: L200,J190-210..J50-350 x Exp,Ada-T | T: N0,J50-150,J100-300 x Exp 0.06/0.10/0.15/0.25/0.40, Ada-T | A: N0,J100-300 x Ada-T tuning"),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 		{
@@ -311,9 +385,16 @@ namespace RubberbandBatchDetail
 				{
 					const FPlanGroup* Group = nullptr;
 					for (const FPlanGroup& Candidate : PlanGroups) { if (Key.Equals(Candidate.Key, ESearchCase::IgnoreCase)) { Group = &Candidate; } }
-					if (!Group) { UE_LOG(LogRubberbandBatch, Warning, TEXT("rb.Plan: unknown group '%s' (J, T, A, B, K)"), *Key); return; }
+					if (!Group) { UE_LOG(LogRubberbandBatch, Warning, TEXT("rb.Plan: unknown group '%s' (J, T, A, B, K, L, S, H, C, R)"), *Key); return; }
 					const FString Prefix = FString::Printf(TEXT("r%d%s_"), Repeat, Group->Key);
+					const int32 First = State->Jobs.Num();
 					if (!AddJobs(*State, SplitList(Group->Conditions), SplitList(Group->Modes), Prefix)) { return; }
+					for (int32 Index = First; Index < State->Jobs.Num(); ++Index)
+					{
+						State->Jobs[Index].MoveSpeed = Group->MoveSpeed;
+						State->Jobs[Index].HitchMs = Group->HitchMs;
+						State->Jobs[Index].HitchProb = Group->HitchProb;
+					}
 				}
 			}
 			Begin(World, Script, MoveTemp(State), TEXT("P%m%d-%H%M"));

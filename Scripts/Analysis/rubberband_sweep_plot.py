@@ -22,7 +22,8 @@ from collections import defaultdict
 from pathlib import Path
 
 METRICS = ["SpikePerMin", "StopLagMs", "SettleMean", "JerkP95", "BigCorrPeakSpeedP95", "BigCorrPopPct",
-           "GapAfterShift", "SmoothLocationTime", "JitterMean"]
+           "GapAfterShift", "SmoothLocationTime", "JitterMean", "ExcessCmPerMin", "PopEventsPerMin", "PopEventCm",
+           "MeshCapsuleGapMean", "MeshCapsuleOver10Pct", "GhostExcessCmPerMin", "GhostSpikePerMin"]
 # Reference categorical palette (validated, light mode): Exp blue, Ada-T orange, tuning variants after.
 EXP_COLOR, ADA_COLOR = "#257de0", "#f47230"
 TUNE_COLORS = ["#00b894", "#f2a600", "#ee7fac", "#008a17"]
@@ -38,7 +39,7 @@ def num(value):
 
 
 def cond_info(c):
-    m = re.match(r"^(N0|L(\d+)|J(\d+)-(\d+))(?:-P(\d+))?$", c or "", re.I)
+    m = re.match(r"^(N0|L(\d+)|[JW](\d+)-(\d+)(?:-[ST][\d.]+)*)(?:-P(\d+))?$", c or "", re.I)
     lo = hi = loss = 0
     if m:
         if m.group(2):
@@ -192,7 +193,11 @@ def write_tables(table, out):
         for k in keys:
             w.writerow(list(k) + [x for m in METRICS for x in (table[k].get(m) or ("", "", ""))])
     lines = ["# B 스윕 결과 (평균 ± 표준편차, n = 판 수)", ""]
-    for m, label in [("SpikePerMin", "튐/분"), ("StopLagMs", "멈춤 반응 지연 ms"), ("SettleMean", "보정 후 수렴 s"),
+    for m, label in [("ExcessCmPerMin", "초과 이동 cm/분 (연속 지표)"), ("PopEventsPerMin", "튐 사건/분"),
+                     ("PopEventCm", "튐 사건 하나의 초과 이동 cm"), ("MeshCapsuleGapMean", "메시-판정 거리 평균 cm (비용)"),
+                     ("MeshCapsuleOver10Pct", "메시가 판정 위치에서 10cm 넘게 떨어진 시간 % (비용)"),
+                     ("GhostExcessCmPerMin", "같은 입력 기본 Exp(고스트) 초과 이동 cm/분"),
+                     ("SpikePerMin", "튐/분"), ("StopLagMs", "멈춤 반응 지연 ms"), ("SettleMean", "보정 후 수렴 s"),
                      ("BigCorrPeakSpeedP95", "큰 보정 직후 화면 최대 속도 p95 cm/s"), ("BigCorrPopPct", "큰 보정 중 튐 비율 %"),
                      ("GapAfterShift", "지연 뺀 화면-서버 차이 cm"), ("SmoothLocationTime", "평균 스무딩 시간 s")]:
         variants = sorted({k[1] for k in keys}, key=lambda v: (0 if v == "Exp" else 1 if exp_time(v) else 3 if v.startswith("Buf") else 2, exp_time(v) or 0, v))

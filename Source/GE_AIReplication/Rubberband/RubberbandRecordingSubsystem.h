@@ -5,7 +5,11 @@
 #include "RubberbandRecordingSubsystem.generated.h"
 
 class ACharacter;
+class ACameraActor;
+class UCharacterMovementComponent;
 class APawn;
+class AActor;
+class UPoseableMeshComponent;
 
 /**
  * Per-world recorder for the rubber-banding mitigation (B) experiments. One instance per server/client world,
@@ -19,6 +23,18 @@ class APawn;
  * Separate-process automation (Scripts/RunRubberbandProcess.ps1):
  *   rb.AutoScript <loops>  moving client: start the input script 3 s after recording starts with 2+ players
  *   rb.AutoQuit 1          moving client exits when its script is done; server/viewer exit when a peer leaves
+ * Extra conditions and video:
+ *   rb.MoveSpeed <cm/s>    MaxWalkSpeed of every character in this process (<=0 restores)
+ *   rb.Hitch.Ms / rb.Hitch.Prob   viewer client: busy-wait this long with this chance per frame (CPU spike)
+ *   rb.Ghost.Draw 1        viewer: green = capsule (hitbox), red = default-Exp ghost from the same corrections
+ *   rb.Ghost.Draw 2        video: red see-through ghost body (M_RbGhost, else a red skeleton) over the real mesh,
+ *                          per-frame afterimage dots, pop highlights, speed above the heads, pop counters
+ *   rb.ViewCam 1, rb.ViewLabel 1   viewer: smooth follow camera on the moving player, on-screen variant/jitter
+ *   rb.ViewCam 3           fixed-direction camera, only slides (rb.View.Yaw/Pitch/Dist/Follow)
+ *   rb.Ghost.Side <cm>     0 = ghost on top of the real mesh; > 0 = ghost walks beside it (parallel comparison)
+ *   rb.ViewCam 2           side camera, perpendicular to the walking direction (raised when rb.Ghost.Side > 0)
+ *   rb.View.Trail <s>      afterimage length (default 0.5), rb.View.Gap 1 = line mesh -> hitbox with its length
+ *   rb.View.Reset          clear the pop counters
  * Output: Saved/Experiments/Rubberband/<RunId>/<Condition>/
  *   server_samples.csv, client_<Id>_samples.csv, client_<Id>_corrections.csv, <role>_script.csv, <role>_meta.json
  * Time columns: HostTime = FPlatformTime::Seconds() (shared by processes on one PC), ServerTime = (estimated) server world time.
@@ -28,6 +44,8 @@ class GE_AIREPLICATION_API URubberbandRecordingSubsystem : public UTickableWorld
 {
 	GENERATED_BODY()
 public:
+	/** rb.View.Reset: clear the video overlay's pop counters. */
+	void ResetViewCountersPublic() { ResetViewCounters(); }
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 	virtual void Deinitialize() override;
@@ -56,6 +74,28 @@ private:
 	bool bAutoStarted = false;
 	bool bQuitRequested = false;
 	void TickAutomation();
+	// Presentation / extra conditions (rb.MoveSpeed, rb.Hitch.*, rb.Ghost.Draw, rb.ViewCam, rb.ViewLabel)
+	TWeakObjectPtr<ACharacter> WatchedProxy;
+	TWeakObjectPtr<ACameraActor> ViewCamera;
+	FVector CamFocus = FVector::ZeroVector;
+	TMap<TWeakObjectPtr<UCharacterMovementComponent>, float> OriginalSpeeds;
+	ACharacter* FindWatchedProxy();
+	void TickPresentation(float DeltaTime);
+	// rb.Ghost.Draw 2 (video overlay)
+	struct FViewFrame { double Time; FVector Mesh, Ghost; bool bMeshPop, bGhostPop; };
+	TArray<FViewFrame> ViewFrames;
+	TWeakObjectPtr<AActor> GhostActor;
+	TWeakObjectPtr<UPoseableMeshComponent> GhostBody;
+	bool bGhostBodyTried = false;
+	FVector PrevMesh = FVector::ZeroVector, PrevGhost = FVector::ZeroVector, CamHeading = FVector::ForwardVector;
+	bool bHasPrev = false, bMeshInPop = false, bGhostInPop = false;
+	int32 MeshPopEvents = 0, GhostPopEvents = 0, MeshPopFrames = 0, GhostPopFrames = 0;
+	double MeshPopFlash = -1.0, GhostPopFlash = -1.0, LastWidgetSweep = -10.0;
+	float MeshSpeedShown = 0.f, GhostSpeedShown = 0.f;
+	void DrawVideoOverlay(ACharacter& Watched, const class URubberbandMovementComponent& Rubber, float DeltaTime);
+	void ResetViewCounters();
+	void UpdateViewHeading(const ACharacter& Watched, float DeltaTime);
+	static FVector FixedLaneDir();
 
 	void StartRecording();
 	void StopRecording(const FString& Reason);
