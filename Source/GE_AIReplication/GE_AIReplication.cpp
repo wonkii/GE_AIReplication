@@ -4,8 +4,8 @@
 #include "Modules/ModuleManager.h"
 
 #if WITH_EDITOR
-#include "Combat/ReactionEnvironmentComponent.h"
-#include "LocalRubberband/LocalRubberbandComparisonSubsystem.h"
+#include "Gameplay/Combat/ReactionEnvironmentComponent.h"
+#include "Research/OwnerRecovery/Experiments/LocalRubberbandComparisonSubsystem.h"
 #include "ComponentVisualizer.h"
 #include "Components/CapsuleComponent.h"
 #include "Editor/UnrealEdEngine.h"

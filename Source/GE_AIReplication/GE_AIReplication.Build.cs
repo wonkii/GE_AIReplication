@@ -39,19 +39,19 @@ public class GE_AIReplication : ModuleRules
 
 		PublicIncludePaths.AddRange(new string[] {
 			"GE_AIReplication",
-			"GE_AIReplication/Variant_Platforming",
-			"GE_AIReplication/Variant_Platforming/Animation",
-			"GE_AIReplication/Variant_Combat",
-			"GE_AIReplication/Variant_Combat/AI",
-			"GE_AIReplication/Variant_Combat/Animation",
-			"GE_AIReplication/Variant_Combat/Gameplay",
-			"GE_AIReplication/Variant_Combat/Interfaces",
-			"GE_AIReplication/Variant_Combat/UI",
-			"GE_AIReplication/Variant_SideScrolling",
-			"GE_AIReplication/Variant_SideScrolling/AI",
-			"GE_AIReplication/Variant_SideScrolling/Gameplay",
-			"GE_AIReplication/Variant_SideScrolling/Interfaces",
-			"GE_AIReplication/Variant_SideScrolling/UI"
+			"GE_AIReplication/Templates/Platforming",
+			"GE_AIReplication/Templates/Platforming/Animation",
+			"GE_AIReplication/Templates/Combat",
+			"GE_AIReplication/Templates/Combat/AI",
+			"GE_AIReplication/Templates/Combat/Animation",
+			"GE_AIReplication/Templates/Combat/Gameplay",
+			"GE_AIReplication/Templates/Combat/Interfaces",
+			"GE_AIReplication/Templates/Combat/UI",
+			"GE_AIReplication/Templates/SideScrolling",
+			"GE_AIReplication/Templates/SideScrolling/AI",
+			"GE_AIReplication/Templates/SideScrolling/Gameplay",
+			"GE_AIReplication/Templates/SideScrolling/Interfaces",
+			"GE_AIReplication/Templates/SideScrolling/UI"
 		});
 
 		// Uncomment if you are using Slate UI
