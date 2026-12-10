@@ -12,11 +12,10 @@ public class AIReplicationNet : ModuleRules
                 "Core",
                 "CoreUObject",
                 "Engine",
-                "OnlineSubsystem",
-                "OnlineSubsystemUtils"
+                "OnlineSubsystem"
             }
         );
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "AIReplicationCore", "Slate", "SlateCore", "InputCore", "Sockets", "Networking" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "AIReplicationCore", "OnlineSubsystemUtils", "Slate", "SlateCore", "InputCore", "Sockets", "Networking" });
 	}
 }

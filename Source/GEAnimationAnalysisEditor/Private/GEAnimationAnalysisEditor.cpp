@@ -37,7 +37,7 @@ public:
                     FString Arguments = TEXT("[") + PythonString(Action.ToLower());
                     for (const FString& Arg : Args) Arguments += TEXT(",") + PythonString(Arg);
                     Arguments += TEXT("]");
-                    const FString Directory = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Scripts/AnimationAnalysis"));
+                    const FString Directory = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Tools/AnimationAnalysis"));
                     const FString Code = TEXT("import sys; sys.path.insert(0, ") + PythonString(Directory)
                         + TEXT("); import anim_analysis; anim_analysis.dispatch(") + Arguments + TEXT(")");
                     if (!Python->ExecPythonCommand(*Code))
@@ -55,7 +55,7 @@ public:
                     FString Arguments=TEXT("[")+PythonString(Action.ToLower());
                     for (const auto& Arg : Args) Arguments+=TEXT(",")+PythonString(Arg);
                     Arguments+=TEXT("]");
-                    const FString Directory=FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()/TEXT("Scripts/ReactionWarp"));
+                    const FString Directory=FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()/TEXT("Tools/ReactionWarp"));
                     const FString Code=TEXT("import sys; sys.path.insert(0,")+PythonString(Directory)+
                         TEXT("); import reaction_warp; reaction_warp.dispatch(")+Arguments+TEXT(")");
                     if (!Python->ExecPythonCommand(*Code)) UE_LOG(LogTemp,Error,TEXT("[ReactionWarp] FAIL %s"),*Action);

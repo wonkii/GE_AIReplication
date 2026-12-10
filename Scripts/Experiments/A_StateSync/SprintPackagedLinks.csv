@@ -1,0 +1,9 @@
+Profile,Participant,UpMinMs,UpMaxMs,UpLossPct,DownMinMs,DownMaxMs,DownLossPct
+Control,owner,0,0,0,0,0,0
+Control,observer,0,0,0,0,0,0
+OwnerUp,owner,50,150,5,0,0,0
+OwnerUp,observer,0,0,0,0,0,0
+OwnerDown,owner,0,0,0,50,150,5
+OwnerDown,observer,0,0,0,0,0,0
+OwnerBoth,owner,50,150,5,50,150,5
+OwnerBoth,observer,0,0,0,0,0,0

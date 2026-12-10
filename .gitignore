@@ -31,4 +31,8 @@ __pycache__/
 .env.local
 /Config/Local/
 
+# Local agent instructions and Codex connection settings.
+/AGENTS.md
+/.codex/
+
 # Keep Build resources, shared Config, Source, Content and .vsconfig tracked.
