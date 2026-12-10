@@ -1,5 +1,7 @@
 # v3 파일 이전표
 
+> 역사 기록(v3 당시 Source 이동표). 현행 Source 위치는 메인 모듈의 `Private/` 아래이며 [v3.2 정리](v3_2_Stabilization.md) 참조.
+
 기준: AIReplication_ABC_Integration_v2.zip. 기존 402개 대상 중 373개 이동, 25개 기존 경로 유지, 4개 캐시 제외. 새 문서와 테스트 진입점은 이 기존 파일표에 포함하지 않는다.
 
 ## 전체 기존 파일 이동표

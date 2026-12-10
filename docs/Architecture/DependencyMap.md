@@ -14,4 +14,4 @@
 | Scripts/Experiments | Tools/Analysis, Scripts/Common | 데이터 처리 및 실행 결과 관리 |
 | Tools/Tests/Movement | 순수 연구 헤더 및 B Python 실행/분석 | 엔진 독립 테스트 |
 
-위 표는 주요 의존 경로만 정리한 것으로 완전한 호출 그래프가 아니다. 모듈 경계는 유지하고 Unreal 에셋/리플렉션 이름을 변경하지 않았다.
+위 표에서 Research/는 메인 모듈의 `Private/Research/` 기준이다. 모듈 경계는 유지하고 Unreal 에셋/리플렉션 이름을 변경하지 않았다. GE_AIReplication의 PublicDependencyModuleNames 및 PublicIncludePaths는 제거하고 기존 의존 모듈은 PrivateDependencyModuleNames로 유지한다. Core/Net 공개 계약에 필요한 의존성은 Public, Net의 OnlineSubsystemUtils는 Private이다. GEAnimationAnalysisEditor의 Python 호출을 위한 기존 GE_AIReplication 의존성은 유지한다.

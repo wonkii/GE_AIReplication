@@ -77,6 +77,6 @@
 
 ## v3 소스 및 도구
 
-- [전투 / 피격](../../../Source/GE_AIReplication/Gameplay/Combat/)
+- [전투 / 피격](../../../Source/GE_AIReplication/Private/Gameplay/Combat/)
 - [관절 분석](../../../Tools/AnimationAnalysis/) · [ReactionWarp](../../../Tools/ReactionWarp/)
 - [환경 제약 연구](EnvironmentConstraints/README.md)

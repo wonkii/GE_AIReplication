@@ -2,7 +2,7 @@
 
 RAVS와 AMR, 입력 이력 검증 및 실제 권위 이동 복구. 선행 연구부터 누적 이력을 보존한다.
 
-- [소스 코드](../../../Source/GE_AIReplication/Research/OwnerRecovery/)
+- [소스 코드](../../../Source/GE_AIReplication/Private/Research/OwnerRecovery/)
 - [실험 진입점](../../../Scripts/Experiments/B_OwnerRecovery/) · 대표 명령 `Ravs.PlayDemo`
 - [실행 조건](../../Guides/ExperimentCommands.md) · [결과 관리](../../Guides/ResultsAndArtifacts.md)
 

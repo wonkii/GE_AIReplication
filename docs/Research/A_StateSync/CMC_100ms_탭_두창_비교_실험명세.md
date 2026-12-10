@@ -22,7 +22,7 @@ SprintTrial.TapCompare
 
 ## 2. 비교할 대상과 회선
 
-한 셀은 **회선 하나 × 전송 방식 하나 × 100 ms 탭 한 번**이다. `SeparateRpc`는 누름·해제를 별도 Reliable RPC로 보내고, `MoveData`는 각 이동의 압축 플래그로, `MoveDataBit`는 각 이동에 직렬화한 독립 1비트로 의도를 복원한다. 세 방식에 같은 이동 정책·포즈·입력·회선·집계 창을 적용한다. 기본 CMC 허용 오차, 보정 주기, 스무딩 설정을 고정한다. [시험 캐릭터 구현](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialCharacter.cpp)
+한 셀은 **회선 하나 × 전송 방식 하나 × 100 ms 탭 한 번**이다. `SeparateRpc`는 누름·해제를 별도 Reliable RPC로 보내고, `MoveData`는 각 이동의 압축 플래그로, `MoveDataBit`는 각 이동에 직렬화한 독립 1비트로 의도를 복원한다. 세 방식에 같은 이동 정책·포즈·입력·회선·집계 창을 적용한다. 기본 CMC 허용 오차, 보정 주기, 스무딩 설정을 고정한다. [시험 캐릭터 구현](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialCharacter.cpp)
 
 아래는 **소유자 연결에 추가하는 모의 값**이다. 서버와 관찰자 NetDriver의 추가 장애는 0이다. 시간 단위는 ms이며 손실은 방향별 설정 확률이다.
 
@@ -33,13 +33,13 @@ SprintTrial.TapCompare
 | `Jitter200Loss0` | 50/250 교대, `PktJitter=200` | 고정 50 | 0% / 0% | 상향 지연의 명목 평균을 150으로 맞춘 뒤, 교대 지연 및 그에 따른 도착 순서 변화가 결과를 바꾸는가? |
 | `Jitter200Loss10` | 동일한 50/250 교대 | 고정 50 | 10% / 10% | 같은 교대 지연 위에서 양방향 손실을 추가하면 결과가 얼마나 달라지는가? |
 
-네 프로필 모두 새 설정 객체에서 시작한다. 고정 지연은 해당 방향의 최소·최대를 같은 값으로 둔다. 두 교대 조건은 기존 `OwnerEmulation(200, L)`의 상향 최소 50·최대 250·명시적 지터 200을 함께 적용한다. 상향 지연 분산(`PktLagVariance`)과 무관한 추가 에뮬레이션은 0으로 둔다. 범위 지연과 교대 지연은 UE 5.8에서 다른 실행 경로를 탄다. 각 역할의 NetDriver에 적용 후 **다시 읽은** 상·하향 값과 지터를 계획값과 대조해 manifest에 남긴다. 엔진 설정과 실측 RTT·실현 손실률은 다른 필드로 취급한다. [기존 PIE 회선 설정](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialInput.h) · [기존 패키지 회선표](../../../Scripts/Experiments/A_StateSync/SprintPackagedLinks.csv)
+네 프로필 모두 새 설정 객체에서 시작한다. 고정 지연은 해당 방향의 최소·최대를 같은 값으로 둔다. 두 교대 조건은 기존 `OwnerEmulation(200, L)`의 상향 최소 50·최대 250·명시적 지터 200을 함께 적용한다. 상향 지연 분산(`PktLagVariance`)과 무관한 추가 에뮬레이션은 0으로 둔다. 범위 지연과 교대 지연은 UE 5.8에서 다른 실행 경로를 탄다. 각 역할의 NetDriver에 적용 후 **다시 읽은** 상·하향 값과 지터를 계획값과 대조해 manifest에 남긴다. 엔진 설정과 실측 RTT·실현 손실률은 다른 필드로 취급한다. [기존 PIE 회선 설정](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialInput.h) · [기존 패키지 회선표](../../../Scripts/Experiments/A_StateSync/SprintPackagedLinks.csv)
 
 ## 3. 한 셀의 진행과 두 화면
 
 1. 서버가 배치 시작 때 확정한 바닥 위치·수평 정면에 방식별 새 시험 캐릭터를 세우고 왼쪽 컨트롤러가 소유하게 한다. 좌표·방향·원본 캐릭터는 배치 동안 고정한다. 초기 TapSweep 재현에 쓰는 기본 발 위치는 `(-30, 2420, 2) cm`, yaw는 `85.975°`다. 바닥·직선 경로·양 끝의 시야를 확인하고 다른 출발점으로 자동 대체하지 않는다. 세 역할은 같은 `TrialId`, 소유권 승인, 복제본, 정지·접지 및 이동 타임스탬프를 확인한다.
 2. 이전 시도의 잔류 보정·입력·에뮬레이션 대기 패킷이 다음 시도로 넘어가지 않도록 이전 캐릭터와 기록을 마감한다. 새 조건 적용·검증 및 동일한 준비 대기 후 공통 시작점을 정한다. 준비 시간과 원위치 복귀는 측정에서 제외한다. 중복 시작은 기존 배치 ID를 표시하고, 조건 초기화에 실패하면 원인을 남긴다.
-3. `[0, 6초)`에는 같은 정면 이동 입력을 유지한다. **2.000초에 누르고 2.100초에 놓는다.** 이후에는 정면 걷기를 계속하고, `[6, 8초)`에는 이동 입력을 놓아 자연 감속한다. 기존 `TapEdges(100)`으로 양쪽 경계를 각각 한 번 소비한다. 계획 시각·실제 입력 적용 프레임·최초 저장 이동을 각각 남긴다. 두 경계를 같은 프레임이 통과해 저장 이동에 누름이 없으면 그 사실을 기록한다. [초기 입력 일정](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialInput.h) · [기존 실행 흐름](../../../Source/GE_AIReplication/Research/StateSync/Experiments/SprintTrialConsole.cpp)
+3. `[0, 6초)`에는 같은 정면 이동 입력을 유지한다. **2.000초에 누르고 2.100초에 놓는다.** 이후에는 정면 걷기를 계속하고, `[6, 8초)`에는 이동 입력을 놓아 자연 감속한다. 기존 `TapEdges(100)`으로 양쪽 경계를 각각 한 번 소비한다. 계획 시각·실제 입력 적용 프레임·최초 저장 이동을 각각 남긴다. 두 경계를 같은 프레임이 통과해 저장 이동에 누름이 없으면 그 사실을 기록한다. [초기 입력 일정](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialInput.h) · [기존 실행 흐름](../../../Source/GE_AIReplication/Private/Research/StateSync/Experiments/SprintTrialConsole.cpp)
 4. `[0, 8초)`를 주 측정 창, `[8, 18초)`를 지연 응답 관찰 창으로 고정한다. 후반에는 새 이동 입력 없이 동일 캐릭터와 연결을 유지한다. 8초 시점에 주 카운터를 고정하고 늦은 보정 수신·재생·해제는 별도 표기한다. 18초까지 서버 해제가 확인되지 않으면 미관측으로 종료한다. 방식을 막론하고 같은 창을 사용한다. 셀당 최소 18초, 6블록의 관찰 시간은 **21분 36초 + 준비·저장 시간**이다.
 5. 셀 종료 때 두 창에 탭 재현 결과·소유자 수신 건수·큰 보정 묶음 수를 읽을 시간을 주고 다음 셀로 자동 진행한다. 마지막에는 완료/전체 셀 수와 결과 경로를 표시한다.
 
@@ -49,7 +49,7 @@ SprintTrial.TapCompare
 | 왼쪽 소유자 | 로컬 캡슐과 카메라가 조작 캐릭터를 따라간다. 보정을 받을 때마다 적용 직전 캡슐 중심(연분홍 점)과 서버가 지정한 보정 위치의 중심(진분홍 점)을 분홍색 선으로 잇고 2초간 표시한다. 두 좌표가 같으면 점이 겹친다. 주 측정 창의 수신 건수는 HUD에 표시한다. |
 | 오른쪽 관찰자 | 측면 고정 카메라로 원격 캡슐과 스무딩된 메시를 표시한다. 두 창 PIE에서는 같은 월드 좌표에 소유자의 보정 선분도 그린다. 관찰자 자신의 이동 갱신 간격과 진행 반대 방향 메시 변위를 별도 표기한다. 서버가 그 탭을 재현했는지는 종료 카드에서 권한 기록과 대조한다. |
 
-PIE에서 보이는 서버 캡슐은 같은 프로세스 안의 디버그 참조다. 현재 프레임에서 캡슐 간격이 벌어져도 이를 보정 건수로 세지 않는다. 카메라 폭은 이 실험의 6초 직선 주행과 제동 여유로 계산한다. [기존 두 창 카메라·표식](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialVideo.cpp)
+PIE에서 보이는 서버 캡슐은 같은 프로세스 안의 디버그 참조다. 현재 프레임에서 캡슐 간격이 벌어져도 이를 보정 건수로 세지 않는다. 카메라 폭은 이 실험의 6초 직선 주행과 제동 여유로 계산한다. [기존 두 창 카메라·표식](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialVideo.cpp)
 
 ## 4. 반복과 결과 판정
 
@@ -70,7 +70,7 @@ PIE에서 보이는 서버 캡슐은 같은 프로세스 안의 디버그 참조
 
 ## 5. 실행기와 결과 파일
 
-기존 [PIE 배치 제어](../../../Source/GE_AIReplication/Research/StateSync/Experiments/SprintTrialConsole.cpp)에 회선·방식·블록을 담은 셀 목록과 새 명령을 연결한다. 기존 Video 모드는 방식 하나에 9조건, TapSweep는 한 회선에 여러 입력 길이를 사용한다. 새 명령은 두 모드에서 필요한 역할 탐색·카메라·입력·복구만 재사용한다. 세 방식 모두 동일 계측으로 [수신·재생 훅](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialCharacter.cpp), [캡처](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialCapture.cpp), [이동·탭 보고서](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialReport.cpp)를 사용한다. `p.NetUsePackedMovementRPCs=1`과 측정 기능을 시작 시 확인한다.
+기존 [PIE 배치 제어](../../../Source/GE_AIReplication/Private/Research/StateSync/Experiments/SprintTrialConsole.cpp)에 회선·방식·블록을 담은 셀 목록과 새 명령을 연결한다. 기존 Video 모드는 방식 하나에 9조건, TapSweep는 한 회선에 여러 입력 길이를 사용한다. 새 명령은 두 모드에서 필요한 역할 탐색·카메라·입력·복구만 재사용한다. 세 방식 모두 동일 계측으로 [수신·재생 훅](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialCharacter.cpp), [캡처](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialCapture.cpp), [이동·탭 보고서](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialReport.cpp)를 사용한다. `p.NetUsePackedMovementRPCs=1`과 측정 기능을 시작 시 확인한다.
 
 배치 경로는 `Saved/Tasks/<시각>-TapCompare-<고유ID>/`다. 생성기가 README를 먼저 쓰고, 명령·시간대·목적·파일 사용법·보관 기준을 기록한다. 완료·취소·부분 실패 시 결과와 미확인 사항을 갱신한다. PowerShell로 생성하는 경로는 기존 `Scripts/Common/NewSavedTask.ps1`를 사용한다. [저장 규칙](../../Archive/Workflow/Saved_결과물_관리.md)
 
@@ -82,7 +82,7 @@ PIE에서 보이는 서버 캡슐은 같은 프로세스 안의 디버그 참조
 
 ## 6. 동일 패키지에서의 확인
 
-PIE와 패키지는 **같은 회선 생성·입력 일정·셀 계획·판정 코드**를 공유한다. 기존 [패키지 런처](../../../Scripts/Experiments/A_StateSync/RunSprintCostTrial.ps1)는 에디터에서 호출되고 시도별로 숨은 프로세스를 새로 시작한다. 기존 [패키지 실행부](../../../Source/GE_AIReplication/Research/StateSync/Experiments/SprintTrialStandalone.cpp)는 역할 준비·공통 시작 시각·역할별 원본을 제공한다. 현재의 `SprintTrial.PackagedPrevention`이나 프로필 CSV 편집만으로 여기서 정의한 교대 지연과 두 창 동작을 재현할 수 없다.
+PIE와 패키지는 **같은 회선 생성·입력 일정·셀 계획·판정 코드**를 공유한다. 기존 [패키지 런처](../../../Scripts/Experiments/A_StateSync/RunSprintCostTrial.ps1)는 에디터에서 호출되고 시도별로 숨은 프로세스를 새로 시작한다. 기존 [패키지 실행부](../../../Source/GE_AIReplication/Private/Research/StateSync/Experiments/SprintTrialStandalone.cpp)는 역할 준비·공통 시작 시각·역할별 원본을 제공한다. 현재의 `SprintTrial.PackagedPrevention`이나 프로필 CSV 편집만으로 여기서 정의한 교대 지연과 두 창 동작을 재현할 수 없다.
 
 패키지에서 확인할 때는 UE 에디터 Output Log에 `SprintTrial.OpenTapClients "<패키지의 Binaries/Win64 게임 exe 절대경로>"`를 한 번 입력한다. 런처는 같은 실행 파일로 Lv_Jang의 숨은 Listen 서버 1개와 **보이는 소유자·관찰자 게임 창 2개**를 연결해 준비 상태를 표시하고 실행 파일 해시를 기록한다. 사용자는 창을 좌우에 놓고 소유자 게임 콘솔에 **동일한 `SprintTrial.TapCompare`** 한 줄을 입력한다. `SprintTrial.Close`로 현재 배치를 중단할 수 있다. 배치 동안 창과 연결은 유지하고 셀마다 시험 캐릭터·시도 ID·역할별 기록을 새로 만든다.
 

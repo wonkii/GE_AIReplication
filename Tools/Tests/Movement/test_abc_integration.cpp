@@ -1,6 +1,6 @@
 // g++ -std=c++17 -O2 -Wall -Wextra -Werror Tools/Tests/Movement/test_abc_integration.cpp -o test_abc_integration
-#include "../../../Source/GE_AIReplication/Research/Integration/Mover/ABCIntegrationCore.h"
-#include "../../../Source/GE_AIReplication/Research/OwnerRecovery/MovementRecovery/TxAmrCore.h"
+#include "../../../Source/GE_AIReplication/Private/Research/Integration/Mover/ABCIntegrationCore.h"
+#include "../../../Source/GE_AIReplication/Private/Research/OwnerRecovery/MovementRecovery/TxAmrCore.h"
 #include <cassert>
 #include <iostream>
 using namespace ABCIntegration;

@@ -15,9 +15,9 @@
 
 네 조건 모두 같은 PC에서 패키징 Listen 서버 1개, 조작 대상인 소유자 1개, 그 이동을 보는 관찰자 1개를 별도 프로세스로 실행한다. 관찰자 양방향과 소유자 하향의 추가 장애는 항상 0이다. OwnerUp의 설정이 같아도 어느 패킷이 지연·유실되는지는 실행마다 달라질 수 있다. OwnerDown과 OwnerBoth는 원인을 좁힌 뒤 재현 범위를 확인할 후속 조건이다. [링크 설정](../../../Scripts/Experiments/A_StateSync/SprintPackagedLinks.csv)
 
-**세 전송 방식**은 모든 조건에 각각 적용한다. SeparateRpc는 전환을 별도 Reliable RPC로 보내고 서버가 수락한 최신 상태를 사용한다. MoveData는 해당 이동의 압축 플래그에서, MoveDataBit은 해당 이동 레코드의 독립 1비트에서 의도를 복원한다. Walk에서도 각 방식의 캐릭터를 사용한다. 예를 들어 MoveDataBit은 거짓인 달리기 비트도 직렬화한다. 걷기 전용 캐릭터로 교체하면 이 차이를 놓친다. [이동 및 상태 전송 구현](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialCharacter.cpp)
+**세 전송 방식**은 모든 조건에 각각 적용한다. SeparateRpc는 전환을 별도 Reliable RPC로 보내고 서버가 수락한 최신 상태를 사용한다. MoveData는 해당 이동의 압축 플래그에서, MoveDataBit은 해당 이동 레코드의 독립 1비트에서 의도를 복원한다. Walk에서도 각 방식의 캐릭터를 사용한다. 예를 들어 MoveDataBit은 거짓인 달리기 비트도 직렬화한다. 걷기 전용 캐릭터로 교체하면 이 차이를 놓친다. [이동 및 상태 전송 구현](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialCharacter.cpp)
 
-**Walk는 계속 이동하면서 달리기 버튼을 한 번도 누르지 않는 입력**이다. 두 시나리오 모두 같은 시작점·방향과 기존의 회전하는 이동 방향 입력을 사용한다. MixedTap은 각 20초 구간에서 2.0초와 2.2초에 각각 100 ms 탭, 8~13초에 5초 홀드를 수행한다. 60초 동안 누름 9회와 해제 9회다. 속도가 달라지면 실제 궤적도 달라지므로, 이동 모드 변경과 확인 가능한 충돌은 원인 해석에 표시한다. [입력 일정](../../../Scripts/Experiments/A_StateSync/RunSprintCostTrial.ps1) · [패키지 입력 적용](../../../Source/GE_AIReplication/Research/StateSync/Experiments/SprintTrialStandalone.cpp)
+**Walk는 계속 이동하면서 달리기 버튼을 한 번도 누르지 않는 입력**이다. 두 시나리오 모두 같은 시작점·방향과 기존의 회전하는 이동 방향 입력을 사용한다. MixedTap은 각 20초 구간에서 2.0초와 2.2초에 각각 100 ms 탭, 8~13초에 5초 홀드를 수행한다. 60초 동안 누름 9회와 해제 9회다. 속도가 달라지면 실제 궤적도 달라지므로, 이동 모드 변경과 확인 가능한 충돌은 원인 해석에 표시한다. [입력 일정](../../../Scripts/Experiments/A_StateSync/RunSprintCostTrial.ps1) · [패키지 입력 적용](../../../Source/GE_AIReplication/Private/Research/StateSync/Experiments/SprintTrialStandalone.cpp)
 
 ## 2. 실행 순서와 반복 수
 
@@ -30,11 +30,11 @@
 
 | 구현 위치 | 개발 내용과 완료 조건 |
 |---|---|
-| [콘솔](../../../Source/GE_AIReplication/Research/StateSync/Experiments/SprintPackagedConsole.cpp)과 [실행기](../../../Scripts/Experiments/A_StateSync/RunSprintCostTrial.ps1) | 기존 런처를 재사용하는 새 명령 `SprintTrial.PackagedPrevention "<staged-exe>" [blocks]`를 추가한다. 기본 1블록이다. 기존 패키징 명령의 MixedTap 실험을 유지하고 새 모드에서만 네 조건을 선택한다. plan.csv에 시나리오, 프로필, 방식, 블록, 실행 순번, 예정 전환 수, 입력 해시, 링크 설정 식별자를 남긴다. |
+| [콘솔](../../../Source/GE_AIReplication/Private/Research/StateSync/Experiments/SprintPackagedConsole.cpp)과 [실행기](../../../Scripts/Experiments/A_StateSync/RunSprintCostTrial.ps1) | 기존 런처를 재사용하는 새 명령 `SprintTrial.PackagedPrevention "<staged-exe>" [blocks]`를 추가한다. 기본 1블록이다. 기존 패키징 명령의 MixedTap 실험을 유지하고 새 모드에서만 네 조건을 선택한다. plan.csv에 시나리오, 프로필, 방식, 블록, 실행 순번, 예정 전환 수, 입력 해시, 링크 설정 식별자를 남긴다. |
 | [측정 유효성 및 짝비교](../../../Scripts/Experiments/A_StateSync/SprintPackagedTraffic.ps1) | 현재 유효성 판정은 입력 구간이 1개 이상이어야 한다. Walk는 이동·서버 검사와 필수 역할 기록이 있고 실제 걷기 및 전환 0회가 확인되면 정상이다. 탭 재현 지표는 NA다. MixedTap은 계획·소유자 실제 적용·서버 재현을 따로 센다. 실제 미재현을 계측 실패로 제외하면 후보에 유리한 편향이 생긴다. |
-| [이동 보고서](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialReport.cpp)와 [이동 계측](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialCharacter.cpp) | 같은 캐릭터의 epoch와 이동 타임스탬프로 소유자 예측·서버 적용·검사를 연결하고 각 원시 행 번호를 유지한다. 양쪽 이동 DeltaTime, 이동 시작·끝 위치, 속도 상한·이동 모드, 서버 적용 사이 시간, 검사 결과와 직전 검사 결과를 나란히 출력한다. 미대응 수를 표시하고 모든 유효 서버 검사를 전체 분모에 포함한다. |
-| [패키지 계측](../../../Source/GE_AIReplication/Research/StateSync/Experiments/SprintTrialStandalone.cpp)과 [캡처](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialCapture.cpp) | 오류 이동을 해당 역할의 프레임 간격과 연결한다. 복원할 수 없는 프레임 시각·간격만 로컬에 추가 기록한다. 소유자 packed.csv의 New·Pending·Old 전송 후보와 이동 시각을 연결한다. Old 슬롯 송신과 서버 실제 적용을 각각 기록하며, 중복 후보 중 식별할 수 없는 대응은 미확인으로 둔다. 계측 ID는 게임 패킷에 추가하지 않는다. |
-| [탭 재현 진단](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialReport.cpp) | 소유자·서버의 실제 달리기 적용 구간을 이동 시간축에서 비교한다. 서로 다른 두 탭이 하나의 연속 서버 달리기 구간과 모두 양의 길이로 겹칠 때 병합으로 센다. 두 탭 사이 서버 걷기 이동이 확인되면 분리한다. 이전 배치에서 자동 병합으로 표시된 사례도 원시 행으로 대조할 수 있어야 한다. |
+| [이동 보고서](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialReport.cpp)와 [이동 계측](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialCharacter.cpp) | 같은 캐릭터의 epoch와 이동 타임스탬프로 소유자 예측·서버 적용·검사를 연결하고 각 원시 행 번호를 유지한다. 양쪽 이동 DeltaTime, 이동 시작·끝 위치, 속도 상한·이동 모드, 서버 적용 사이 시간, 검사 결과와 직전 검사 결과를 나란히 출력한다. 미대응 수를 표시하고 모든 유효 서버 검사를 전체 분모에 포함한다. |
+| [패키지 계측](../../../Source/GE_AIReplication/Private/Research/StateSync/Experiments/SprintTrialStandalone.cpp)과 [캡처](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialCapture.cpp) | 오류 이동을 해당 역할의 프레임 간격과 연결한다. 복원할 수 없는 프레임 시각·간격만 로컬에 추가 기록한다. 소유자 packed.csv의 New·Pending·Old 전송 후보와 이동 시각을 연결한다. Old 슬롯 송신과 서버 실제 적용을 각각 기록하며, 중복 후보 중 식별할 수 없는 대응은 미확인으로 둔다. 계측 ID는 게임 패킷에 추가하지 않는다. |
+| [탭 재현 진단](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialReport.cpp) | 소유자·서버의 실제 달리기 적용 구간을 이동 시간축에서 비교한다. 서로 다른 두 탭이 하나의 연속 서버 달리기 구간과 모두 양의 길이로 겹칠 때 병합으로 센다. 두 탭 사이 서버 걷기 이동이 확인되면 분리한다. 이전 배치에서 자동 병합으로 표시된 사례도 원시 행으로 대조할 수 있어야 한다. |
 | [보고서 집계](../../../Scripts/Experiments/A_StateSync/SprintPackagedTraffic.ps1) | 현재 방식 비교 키인 프로필·블록에 시나리오를 추가한다. 같은 빌드·실제 링크 설정·시나리오·입력 해시·블록에서 방식끼리 짝짓고, 시나리오 간 비교는 별도 표에서 계산한다. 재시도는 별도 attempt로 기록하고 한 셀당 성공한 실행 하나만 사용한다. 실패·누락 사유와 비교별 유효 짝 수를 공개한다. |
 
 ## 4. 지표와 원인 판정

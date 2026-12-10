@@ -8,8 +8,8 @@
 
 ## 현재 경로에서 확인할 문제
 
-- `ReactionEnvironmentComponent::FindObstacle`은 시작 높이에서 캡슐을 스윕해 접촉을 검출한다. `ReactionWarpComponent::PlanMulti`는 이 접촉으로 이동 예산을 줄이고, 보정된 궤적을 검증할 때도 지형을 따라 캡슐 높이를 갱신하지 않는다. 따라서 걸을 수 있는 경사가 정지 제약으로 들어가거나, 계획상 빈 공간과 오르막에서의 실제 캡슐 경로가 달라질 수 있다. 이 가설은 동일 조건의 `Off`와 `MultiPhase` 재생으로 확인한다. [장애물 탐색 코드](../../../Source/GE_AIReplication/Gameplay/Combat/ReactionEnvironmentComponent.cpp#L13) · [이동 예산과 경로 검증 코드](../../../Source/GE_AIReplication/Gameplay/Combat/ReactionWarpComponent.cpp#L222)
-- 현재 다구간 Modifier는 PELT 정책에서 계산한 XY 차이만 Root Motion에 더한다. UE의 Walking에서는 애니메이션 Root Motion의 Z가 무시되며, CMC가 바닥을 따라 이동한다. 목표는 **기존 Modifier로 후퇴량과 구간 타이밍을 유지하고, CMC가 경사에서 캡슐 높이를 결정하게 하는 것**이다. [Modifier 코드](../../../Source/GE_AIReplication/Gameplay/Combat/ReactionMultiPhaseWarpModifier.cpp#L31) · [Epic Root Motion](https://dev.epicgames.com/documentation/en-us/unreal-engine/root-motion-in-unreal-engine) · [Epic MoveAlongFloor](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/UCharacterMovementComponent/MoveAlongFloor)
+- `ReactionEnvironmentComponent::FindObstacle`은 시작 높이에서 캡슐을 스윕해 접촉을 검출한다. `ReactionWarpComponent::PlanMulti`는 이 접촉으로 이동 예산을 줄이고, 보정된 궤적을 검증할 때도 지형을 따라 캡슐 높이를 갱신하지 않는다. 따라서 걸을 수 있는 경사가 정지 제약으로 들어가거나, 계획상 빈 공간과 오르막에서의 실제 캡슐 경로가 달라질 수 있다. 이 가설은 동일 조건의 `Off`와 `MultiPhase` 재생으로 확인한다. [장애물 탐색 코드](../../../Source/GE_AIReplication/Private/Gameplay/Combat/ReactionEnvironmentComponent.cpp#L13) · [이동 예산과 경로 검증 코드](../../../Source/GE_AIReplication/Private/Gameplay/Combat/ReactionWarpComponent.cpp#L222)
+- 현재 다구간 Modifier는 PELT 정책에서 계산한 XY 차이만 Root Motion에 더한다. UE의 Walking에서는 애니메이션 Root Motion의 Z가 무시되며, CMC가 바닥을 따라 이동한다. 목표는 **기존 Modifier로 후퇴량과 구간 타이밍을 유지하고, CMC가 경사에서 캡슐 높이를 결정하게 하는 것**이다. [Modifier 코드](../../../Source/GE_AIReplication/Private/Gameplay/Combat/ReactionMultiPhaseWarpModifier.cpp#L31) · [Epic Root Motion](https://dev.epicgames.com/documentation/en-us/unreal-engine/root-motion-in-unreal-engine) · [Epic MoveAlongFloor](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/Engine/UCharacterMovementComponent/MoveAlongFloor)
 
 ## 구현 순서
 
@@ -26,12 +26,12 @@
 
 ### 3. 발 접지와 골반 보정
 
-- 캡슐이 자연스럽게 오르는 것을 확인한 뒤, 기존 발·발볼 좌표와 접지 이동량 기록에 발별 지면 거리와 법선을 추가한다. PELT 분석의 접지 후보를 초기 타이밍으로 활용하고, 실제 지면과 발의 높이·속도로 접지 구간을 검증한다. 접지 중 발이 미끄러지거나 지면을 뚫는 경우에만 다음 보정을 적용한다. [현재 발 접지 계측](../../../Source/GE_AIReplication/Gameplay/Combat/Probe/HitWallProbeComponent.cpp#L348) · [PELT 분석 절차](08_관절추출_PELT_개발계획과테스트.md)
+- 캡슐이 자연스럽게 오르는 것을 확인한 뒤, 기존 발·발볼 좌표와 접지 이동량 기록에 발별 지면 거리와 법선을 추가한다. PELT 분석의 접지 후보를 초기 타이밍으로 활용하고, 실제 지면과 발의 높이·속도로 접지 구간을 검증한다. 접지 중 발이 미끄러지거나 지면을 뚫는 경우에만 다음 보정을 적용한다. [현재 발 접지 계측](../../../Source/GE_AIReplication/Private/Gameplay/Combat/Probe/HitWallProbeComponent.cpp#L348) · [PELT 분석 절차](08_관절추출_PELT_개발계획과테스트.md)
 - Enemy AnimBP에서 하체 IK가 이미 활성화되어 있는지 확인하고, 활성 경로가 있으면 재사용한다. 접지 중인 발에 지면 위치·법선을 적용하고, 허용 범위 내에서 골반 높이를 보정한다. 발을 떼는 구간에는 IK 가중치를 부드럽게 낮춰 피격 직후 반동과 회복 자세를 살린다. IK 가동 범위를 반복적으로 넘는 각도에서만 경사용 피격 애니메이션 후보를 검토한다. [Epic Foot Placement API](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Plugins/AnimationWarpingRuntime/FAnimNode_FootPlacement?lang=en-US) · [Kovar 외, Footskate Cleanup for Motion Capture Editing](https://graphics.cs.wisc.edu/Papers/2002/KSG02/)
 
 ### 4. 멀티플레이 검증
 
-- 서버가 지면 질의와 이동 예산을 결정한다. `HitReactionComponent`가 공유하는 기존 `ReactionId`, 시작 시각, Montage, 보정 계획을 사용해 원격 클라이언트가 동일한 보정 키로 재생하는지 확인한다. 발 IK는 표시 포즈에 적용한다. [피격 상태 복제 코드](../../../Source/GE_AIReplication/Gameplay/Combat/HitReactionComponent.h#L24) · [Epic Networked Character Movement](https://dev.epicgames.com/documentation/en-us/unreal-engine/understanding-networked-movement-in-the-character-movement-component-for-unreal-engine)
+- 서버가 지면 질의와 이동 예산을 결정한다. `HitReactionComponent`가 공유하는 기존 `ReactionId`, 시작 시각, Montage, 보정 계획을 사용해 원격 클라이언트가 동일한 보정 키로 재생하는지 확인한다. 발 IK는 표시 포즈에 적용한다. [피격 상태 복제 코드](../../../Source/GE_AIReplication/Private/Gameplay/Combat/HitReactionComponent.h#L24) · [Epic Networked Character Movement](https://dev.epicgames.com/documentation/en-us/unreal-engine/understanding-networked-movement-in-the-character-movement-component-for-unreal-engine)
 - UE 5.8 Development Editor 빌드 후 Standalone과 Listen Server + 원격 Client에서 실행한다. 가능하면 Dedicated Server + Client에서도 반복하고, LAN 기준과 지연·손실 조건을 비교한다. 공격자 소유 클라이언트에서도 AI Enemy는 Simulated Proxy이므로, 플레이어 피격의 Autonomous Proxy 예측·재실행 검증은 별도 후속 범위로 둔다.
 
 ## 검증 케이스와 합격 기준

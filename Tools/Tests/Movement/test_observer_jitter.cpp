@@ -1,5 +1,5 @@
 // g++ -std=c++17 -O2 -Wall -Wextra -Werror Tools/Tests/Movement/test_observer_jitter.cpp -o test_observer_jitter
-#include "../../../Source/GE_AIReplication/Research/ObserverSmoothing/Core/ObserverJitter.h"
+#include "../../../Source/GE_AIReplication/Private/Research/ObserverSmoothing/Core/ObserverJitter.h"
 #include <cassert>
 #include <cmath>
 #include <iostream>

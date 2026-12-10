@@ -2,7 +2,7 @@
 
 CMC의 이동 상태 직렬화 및 별도 RPC 대비 실험.
 
-- [소스 코드](../../../Source/GE_AIReplication/Research/StateSync/)
+- [소스 코드](../../../Source/GE_AIReplication/Private/Research/StateSync/)
 - [실험 진입점](../../../Scripts/Experiments/A_StateSync/) · 대표 명령 `SprintTrial.TapCompare 1`
 - [실행 조건](../../Guides/ExperimentCommands.md) · [결과 관리](../../Guides/ResultsAndArtifacts.md)
 

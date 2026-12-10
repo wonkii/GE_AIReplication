@@ -27,9 +27,9 @@ Simple은 소유자만 달리기 속도에 도달하도록 구성한 미동기�
 
 ## 1. 첫 개발 작업은 전환 계측
 
-현재 `TransitionP95Cm`은 단계 1·2의 입력 이벤트 후 500ms 안에 든 서버 검사 표본을 모은다. `Toggle`은 250ms마다 상태를 바꾸므로 한 표본이 여러 전환의 영향권에 든다. 또한 단계가 바뀌면 키 상태가 같아도 입력 이벤트가 남는다. 기존 수치를 유지하고 아래 지표를 별도 열로 추가한다. [입력 생성](../../../Source/GE_AIReplication/Research/StateSync/Experiments/SprintTrialConsole.cpp) · [현재 집계](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialReport.cpp)
+현재 `TransitionP95Cm`은 단계 1·2의 입력 이벤트 후 500ms 안에 든 서버 검사 표본을 모은다. `Toggle`은 250ms마다 상태를 바꾸므로 한 표본이 여러 전환의 영향권에 든다. 또한 단계가 바뀌면 키 상태가 같아도 입력 이벤트가 남는다. 기존 수치를 유지하고 아래 지표를 별도 열로 추가한다. [입력 생성](../../../Source/GE_AIReplication/Private/Research/StateSync/Experiments/SprintTrialConsole.cpp) · [현재 집계](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialReport.cpp)
 
-- 소유자가 **실제 생성한 이동**에 기록한 달리기 의도와 서버가 그 이동의 시뮬레이션에 사용한 의도·속도 상한을 각각 기록한다. 이동 키는 실행 ID, 캐릭터, timestamp epoch, CMC move timestamp다. RPC 수신 순번은 서버 로컬 진단에만 쓴다. 계측용 필드를 네트워크에 추가하면 비교 대상의 패킷 자체가 달라진다. 기존 이동 기록 훅을 재사용할 수 있다. [관측용 CMC](../../../Source/GE_AIReplication/Research/StateSync/Movement/ObservedPlayerMovementComponent.cpp)
+- 소유자가 **실제 생성한 이동**에 기록한 달리기 의도와 서버가 그 이동의 시뮬레이션에 사용한 의도·속도 상한을 각각 기록한다. 이동 키는 실행 ID, 캐릭터, timestamp epoch, CMC move timestamp다. RPC 수신 순번은 서버 로컬 진단에만 쓴다. 계측용 필드를 네트워크에 추가하면 비교 대상의 패킷 자체가 달라진다. 기존 이동 기록 훅을 재사용할 수 있다. [관측용 CMC](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/ObservedPlayerMovementComponent.cpp)
 - 전환은 최초 예측에서 인접한 이동의 의도가 달라진 지점이다. 각 전환부터 **100ms 또는 다음 전환 직전 중 먼저 오는 시점**까지 고유하게 배정한다. 처음 100ms에도 표본이 없는 전환 수를 표시한다. 누름·해제별 표본 수, 속도 상한 불일치 수/대응 수, 서버 위치 오차 p95(cm)를 산출한다. 위치 오차는 기존과 같이 서버 검사 위치와 그 이동에서 소유자가 보고한 끝점 간 거리다.
 - 저장 이동의 결합·패킷 손실로 대응하지 않은 표본은 별도로 센다. 전환이 통째로 누락된 횟수, 서버 검사 중 대응 비율, 실제 입력 전환 수, 실패 실행과 사유를 남긴다. 재생 시 같은 timestamp를 여러 번 볼 수 있으므로 최초 예측과 보정 후 재생을 구분한다. 보정 0회인 실행에서 재생 비용은 측정 불가로 표시한다.
 - 완료 조건은 한 실행의 누름과 해제를 원본 CSV에서 추적해 요약을 다시 계산할 수 있고, 같은 서버 이동이 전환 두 개에 중복 배정되지 않는 것이다. 기존 세 실행은 종전 열로 다시 읽을 수 있어야 한다. 스키마 버전과 빌드 식별자, 전체 시작 좌표·방향, FPS·서버 tick 설정을 기록해 다른 조건이 같은 비교에 들어가는 것을 막는다.
@@ -58,7 +58,7 @@ SprintTrial.Run MoveData Loss Toggle 1
 
 ## 3. 첫 개선 후보는 웅크림 해제 시 달리기 재개
 
-**재현할 상황**은 지상에서 웅크린 뒤 달리기 키를 누르고, 키를 계속 누른 채 일어나는 동작이다. 현재 별도 RPC의 `AcceptTransition`은 요청을 받을 당시 웅크린 상태이면 `bRequested`에 false를 저장한다. 일어난 후에도 키 상태가 그대로면 소유자가 다음 전환 RPC를 보내지 않는다. MoveData는 각 이동에 의도를 실어 보내고 서버에서 이동마다 조건을 평가한다. 이 코드 차이가 실제 서버 속도와 위치에 미치는 영향은 아직 측정 전이다. [달리기 정책과 SavedMove 구현](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialCharacter.cpp)
+**재현할 상황**은 지상에서 웅크린 뒤 달리기 키를 누르고, 키를 계속 누른 채 일어나는 동작이다. 현재 별도 RPC의 `AcceptTransition`은 요청을 받을 당시 웅크린 상태이면 `bRequested`에 false를 저장한다. 일어난 후에도 키 상태가 그대로면 소유자가 다음 전환 RPC를 보내지 않는다. MoveData는 각 이동에 의도를 실어 보내고 서버에서 이동마다 조건을 평가한다. 이 코드 차이가 실제 서버 속도와 위치에 미치는 영향은 아직 측정 전이다. [달리기 정책과 SavedMove 구현](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialCharacter.cpp)
 
 1. **행동 계약을 고정한다.** 웅크리는 동안 CMC의 웅크림 속도를 사용한다. 키를 누른 채 실제로 일어설 수 있으면 첫 유효 지상 이동부터 달리기를 허용한다. 웅크린 중 키를 놓았다면 일어서도 걷는다. 천장 충돌로 일어서기가 거부되면 웅크림을 유지한다. 서버가 자신의 자세·이동 모드로 허용 여부를 판정한다.
 2. **같은 입력을 받을 수 있는 PIE 코스를 추가한다.** 신규 코스 이름 제안은 `CrouchResume`이다. 모든 실험 캐릭터에서 CMC 웅크림을 활성화하고 같은 속도·입력 시간표를 사용한다. 먼저 머리 위가 열린 평지에서 재개와 해제를 확인한다. 유효성 검사는 서버가 650cm/s에 도달했는지에 의존하지 않고, 입력과 실제 자세 전환이 수행됐는지 확인한다. 재개 실패도 결과로 남겨야 한다.

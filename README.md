@@ -1,6 +1,6 @@
 # AIReplication — 네트워크 캐릭터 이동 품질 연구
 
-**v3 · 구조 개편** (2026-12-10) | Unreal Engine 5.8 | Windows 개발 환경
+**v3.2 · 구조 안정화** (2026-12-10) | Unreal Engine 5.8 | Windows 개발 환경
 
 멀티플레이 이동에서 입력 상태 불일치, 조작자 러버밴딩 및 관찰자 화면의 튐을 줄이는 연구 프로젝트입니다. 서버 권위 이동과 표시 위치를 구분합니다.
 
@@ -31,11 +31,11 @@
 | [Scripts](Scripts/README.md) | 빌드, 실험 실행, 설정, 테스트 진입점 |
 | [Tools](Tools/README.md) | 분석, 보고서, 독립 테스트 구현 |
 | [docs](docs/README.md) | 설계, 연구별 실험, 이력, 실행 가이드 |
-| Content / Config | 기존 에셋 및 설정 (v3 변경 없음) |
+| Content / Config | Gameplay, Research, Shared, Templates; 에셋 참조 복구 설정 유지 |
 | Saved | 실행 후 생성되는 결과. 배포 ZIP에는 없음 |
 
-[전체 구조](docs/Architecture/DirectoryMap.md) · [의존 관계](docs/Architecture/DependencyMap.md) · [변경 이력](docs/Changelog.md) · [v3 이전 기록](docs/Migration/v3_PathMap.md).
+[전체 구조](docs/Architecture/DirectoryMap.md) · [의존 관계](docs/Architecture/DependencyMap.md) · [변경 이력](docs/Changelog.md) · [v3 이전 기록](docs/Migration/v3_PathMap.md) · [v3.2 정리 및 검증](docs/Migration/v3_2_Stabilization.md).
 
 ## 검증 범위 및 현재 한계
 
-v3는 파일 구조와 경로만 개편하는 버전이다. A/B/C 핵심 알고리즘의 성능 개선, A의 독립 ON/OFF, AMR 일반 맵/패키지 지원, 통합 8개 조건 자동 실험은 범위 밖이다. v2의 ABC는 A/C 이식 파일럿이며 원래 CMC와 동등한 구현/성능으로 간주하지 않는다. 독립 테스트 및 오프라인 분석은 검증했지만 UE 5.8 UHT/빌드/PIE/Blueprint/패키징 및 Windows PowerShell 실기 검증은 필요하다. [검증 기록](docs/Migration/v3_Validation.md).
+v3.2는 Content 이동 완료 후 모듈 경계와 불필요한 파일을 정리하는 버전이다. 이 ZIP은 기존 프로젝트 위에 덮어쓰지 말고 별도 폴더에 풀어야 한다. Core Redirects 289개는 유지한다. A/B/C 핵심 알고리즘의 성능 개선, A의 독립 ON/OFF, AMR 일반 맵/패키지 지원, 통합 8개 조건 자동 실험은 범위 밖이다. v2의 ABC는 A/C 이식 파일럿이며 원래 CMC와 동등한 구현/성능으로 간주하지 않는다. v3.1 클린 빌드는 사용자 확인 완료. v3.2의 독립 테스트는 통과했으나 새 구조의 UE 5.8 UHT/빌드/PIE/Blueprint/패키징 및 Windows PowerShell 실기 검증은 필요하다. [검증 기록](docs/Migration/v3_2_Stabilization.md).

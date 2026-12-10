@@ -1,5 +1,7 @@
 # v3 구조 개편 검증 기록
 
+> v3 당시 검증 기록이다. 최신 검증은 [v3.2 정리](v3_2_Stabilization.md)를 참고한다.
+
 2026-12-10 · 기준 `AIReplication_ABC_Integration_v2.zip`
 
 ## 변경 범위

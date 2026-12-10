@@ -12,6 +12,6 @@ SERVER (B: AMR validation and movement)
 OBSERVER (C: adaptive visual smoothing)
 ```
 
-C의 Mover 지터는 별도 진단 샘플로 추정한다. 서버의 충돌·권위 위치와 표시 위치를 구분한다. 기존 CMC A+C 공통 상속 및 개별 실험은 유지한다. v3는 구조 개편이며 새로운 이동 정책이나 성능 결과가 없다.
+C의 Mover 지터는 별도 진단 샘플로 추정한다. 서버의 충돌·권위 위치와 표시 위치를 구분한다. 기존 CMC A+C 공통 상속 및 개별 실험은 유지한다. v3/v3.1은 구조 및 Content 이전, v3.2는 모듈 공개 경계와 정리 작업이며 새로운 이동 정책이나 성능 결과가 없다.
 
 [ABC 구현 명세](../Research/ABC_Integration/02_ABC_Mover_Pilot.md) · [의존 관계](DependencyMap.md) · [폴더 지도](DirectoryMap.md).

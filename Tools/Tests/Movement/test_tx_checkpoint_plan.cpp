@@ -1,4 +1,4 @@
-#include "../../../Source/GE_AIReplication/Research/OwnerRecovery/Experiments/TxCheckpointPlan.h"
+#include "../../../Source/GE_AIReplication/Private/Research/OwnerRecovery/Experiments/TxCheckpointPlan.h"
 #include <cassert>
 #include <iostream>
 int main() {

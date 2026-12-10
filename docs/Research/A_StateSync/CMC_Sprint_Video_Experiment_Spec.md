@@ -80,11 +80,11 @@
 
 | 기존 코드 | 촬영 시나리오에 필요한 변경 |
 |---|---|
-| [SprintTrialConsole.cpp](../../../Source/GE_AIReplication/Research/StateSync/Experiments/SprintTrialConsole.cpp) | 배치 실행, 세 역할 준비, 조건 순회, 취소·복구를 재사용한다. 촬영 경로에서 Player Start를 선택하고 기존 8초 입력 종료와 구분되는 10초 단계 경계를 둔다. |
-| [SprintTrialInput.h](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialInput.h) | 기존 소유자 네트워크 설정을 공유한다. 카메라 거리와 입력에 같은 단계 시간 및 속도 정책을 사용한다. |
-| [SprintTrialCharacter.cpp](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialCharacter.cpp) | 세 방식의 기존 시험 캐릭터와 달리기 처리 경로를 유지한다. 소유자의 보정 수신과 재실행 완료 관측 지점에서 위치·건수를 수집한다. |
-| [MovementComparisonOverlay.cpp](../../../Source/GE_AIReplication/Research/StateSync/Diagnostics/MovementComparisonOverlay.cpp) | 캡슐·메시 색과 좌표 변환을 재사용한다. 현재 단일 활성 뷰를 양쪽 월드로 확장하거나 촬영 세션이 두 뷰를 소유하게 한다. 오른쪽 대상을 카메라의 ViewTarget 대신 TrialId로 찾는다. |
-| [SprintTrialCapture.cpp](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialCapture.cpp) · [SprintTrialReport.cpp](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialReport.cpp) | 기존 `OwnerCorrection` 원본과 `summary.csv`의 `OwnerCorrections`를 사용한다. 촬영 시나리오에서 집계 창이 정지 구간까지 포함되고 HUD와 일치하도록 한다. |
+| [SprintTrialConsole.cpp](../../../Source/GE_AIReplication/Private/Research/StateSync/Experiments/SprintTrialConsole.cpp) | 배치 실행, 세 역할 준비, 조건 순회, 취소·복구를 재사용한다. 촬영 경로에서 Player Start를 선택하고 기존 8초 입력 종료와 구분되는 10초 단계 경계를 둔다. |
+| [SprintTrialInput.h](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialInput.h) | 기존 소유자 네트워크 설정을 공유한다. 카메라 거리와 입력에 같은 단계 시간 및 속도 정책을 사용한다. |
+| [SprintTrialCharacter.cpp](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialCharacter.cpp) | 세 방식의 기존 시험 캐릭터와 달리기 처리 경로를 유지한다. 소유자의 보정 수신과 재실행 완료 관측 지점에서 위치·건수를 수집한다. |
+| [MovementComparisonOverlay.cpp](../../../Source/GE_AIReplication/Private/Research/StateSync/Diagnostics/MovementComparisonOverlay.cpp) | 캡슐·메시 색과 좌표 변환을 재사용한다. 현재 단일 활성 뷰를 양쪽 월드로 확장하거나 촬영 세션이 두 뷰를 소유하게 한다. 오른쪽 대상을 카메라의 ViewTarget 대신 TrialId로 찾는다. |
+| [SprintTrialCapture.cpp](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialCapture.cpp) · [SprintTrialReport.cpp](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialReport.cpp) | 기존 `OwnerCorrection` 원본과 `summary.csv`의 `OwnerCorrections`를 사용한다. 촬영 시나리오에서 집계 창이 정지 구간까지 포함되고 HUD와 일치하도록 한다. |
 
 조건별 결과는 기존 배치 경로 `Saved/Tasks/<배치 폴더>/Jitter<J>Loss<L>/`에 둔다. `summary.csv`는 최종 횟수, `owner/events.csv`는 개별 수신, `manifest.json`은 조건·방식·시작 자세 확인용이다. 배치 및 조건 폴더의 README를 먼저 생성하고 결과·보존 필요성을 갱신한다. 취소·실패와 보정 0건의 정상 완료를 구분한다. 직접 녹화할 수 있는 게임 화면과 CSV가 산출 대상이다.
 

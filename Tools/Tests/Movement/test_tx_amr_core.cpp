@@ -1,5 +1,5 @@
 // g++ -std=c++17 -O2 -Wall -Wextra -Werror Tools/Tests/Movement/test_tx_amr_core.cpp -o test_tx_amr_core
-#include "../../../Source/GE_AIReplication/Research/OwnerRecovery/MovementRecovery/TxAmrCore.h"
+#include "../../../Source/GE_AIReplication/Private/Research/OwnerRecovery/MovementRecovery/TxAmrCore.h"
 #include <cassert>
 #include <iostream>
 using namespace TxAmr;

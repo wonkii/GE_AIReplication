@@ -65,4 +65,4 @@ UE 5.8은 송신 패킷 번호의 홀짝에 따라 낮은 지연과 높은 지�
 
 초기 PIE 시도에서 시험 캐릭터가 자율 프록시로 복제되고 RPC가 서버에 도달한 뒤에도, 소유자의 이동 타임스탬프가 0에 머문 실행이 있었다. 준비 단계의 이동 송수신 확인에는 이 사례를 포함한다. 시간 초과 로그에는 서버·소유자·관찰자의 역할, 소유권 승인 여부, 이동 모드와 마지막 이동 타임스탬프를 남긴다. 접지 이탈과 과도한 프레임 지연은 각각 기록해 경로 문제와 시험 환경 문제를 식별할 수 있게 한다.
 
-관련 구현은 [PIE 실행기](../../../Source/GE_AIReplication/Research/StateSync/Experiments/SprintTrialConsole.cpp), [달리기 정책과 저장 이동](../../../Source/GE_AIReplication/Research/StateSync/Movement/SprintTrialCharacter.cpp), [결과 집계](../../../Source/GE_AIReplication/Research/StateSync/Telemetry/SprintTrialReport.cpp), [짝 비교 스크립트](../../../Scripts/Experiments/A_StateSync/CompareSprintTrials.ps1)에 있다.
+관련 구현은 [PIE 실행기](../../../Source/GE_AIReplication/Private/Research/StateSync/Experiments/SprintTrialConsole.cpp), [달리기 정책과 저장 이동](../../../Source/GE_AIReplication/Private/Research/StateSync/Movement/SprintTrialCharacter.cpp), [결과 집계](../../../Source/GE_AIReplication/Private/Research/StateSync/Telemetry/SprintTrialReport.cpp), [짝 비교 스크립트](../../../Scripts/Experiments/A_StateSync/CompareSprintTrials.ps1)에 있다.

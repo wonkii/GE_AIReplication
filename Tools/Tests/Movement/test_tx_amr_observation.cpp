@@ -1,5 +1,5 @@
-#include "../../../Source/GE_AIReplication/Research/OwnerRecovery/MovementRecovery/TxAmrObservation.h"
-#include "../../../Source/GE_AIReplication/Research/OwnerRecovery/Experiments/TxTestPlan.h"
+#include "../../../Source/GE_AIReplication/Private/Research/OwnerRecovery/MovementRecovery/TxAmrObservation.h"
+#include "../../../Source/GE_AIReplication/Private/Research/OwnerRecovery/Experiments/TxTestPlan.h"
 #include <cassert>
 #include <iostream>
 int main() {

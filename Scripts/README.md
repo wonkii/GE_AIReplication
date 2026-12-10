@@ -21,3 +21,6 @@ python Scripts/Experiments/B_OwnerRecovery/run_amr_checkpoint.py --help
 ```
 
 ABC는 `ABC.PlayDemo` 에디터 콘솔 명령으로 실행한다. 자동 실험 스크립트는 아직 없다. 분석 코드는 [Tools](../Tools/README.md) 참고. [실행 명령 모음](../docs/Guides/ExperimentCommands.md).
+
+
+완료된 v3.1 Content 이전 도구는 현행 프로젝트에서 제거했다. 이전표와 manifest는 [Migration](../docs/Migration/)에 기록으로 보존하며, 이미 이전된 프로젝트에서 이전 도구를 다시 실행하지 않는다.
